@@ -22,6 +22,9 @@
 *.yaml
 *.yml
 *.zip
+# Only these two verified offline baselines are versioned.
+!/vendor/easytier/v2.7.2/easytier-linux-x86_64-v2.7.2.zip
+!/vendor/easytier/v2.7.2/easytier-windows-x86_64-v2.7.2.zip
 *.tar*
 *.exe
 *.dll
