@@ -21,6 +21,7 @@ PYHASH = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
 PREFIX = "easytier-control/"
 H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
 CLIENT_FILES = [
+    "deploy/windows_commands.py",
     "install.cmd",
     "install.ps1",
     PYZIP,
@@ -54,6 +55,7 @@ def payload(osname, prefill, server=True):
     names = COMMON + [binary]
     if osname == "linux":
         names += [
+            "deploy/linux_commands.py",
             "install.sh",
             "server.conf.example",
             "lab/linux.py",

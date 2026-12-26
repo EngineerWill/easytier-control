@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('client','start','stop','restart','status','update','uninstall','certificate')]
+    [ValidateSet('client','start','stop','restart','status','update','uninstall','certificate','register-cli')]
     [Parameter(Position=0)] [string]$Action='client',
     [string]$Config,
     [string]$DeviceName,

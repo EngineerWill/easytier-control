@@ -131,6 +131,30 @@ sudo bash install.sh status
 
 如管理员电脑也需要和业务设备互访，待管理端登记后在云端执行 `sudo bash install.sh approve admin-pc`。管理权限和业务网成员资格分别控制。其他手动签发的设备也按实际标识执行此命令。
 
+## 系统命令
+
+Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https://github.com/EasyTier/EasyTier/blob/main/script/install.sh) 提供的两个原生命令 `easytier-cli` 和 `easytier-core`。本项目继续由 EasyTier Control 服务管理双网进程。无需手动再启动核心或注册另一套服务。
+
+| 命令 | 用途 |
+|---|---|
+| `et-mgmt peer` | 查询管理网，等价于 `easytier-cli -p 127.0.0.1:16788 peer` |
+| `et-biz peer` | 查询业务网，等价于 `easytier-cli -p 127.0.0.1:16789 peer` |
+| `easytier-cli --help` | 原生 CLI 帮助，保留上游默认 RPC。查询本项目双网时请指定端口或使用快捷命令 |
+| `easytier-core --version` | 查看核心版本 |
+| `etctl`、`etctl queue`、`etctl devices` | 仅 Ubuntu 服务器提供，启动终端管理台、查看待审批或查看设备 |
+
+**Ubuntu** 在上述命令前加 `sudo`。入口位于 `/usr/local/bin`，原生命令链接到受保护的安装目录。**Windows** 请重新打开终端。安装器将独立的 `%ProgramFiles%\EasyTierControl\commands` 目录追加到系统 Path，命令入口调用单独的只读工具副本。本地用户可以运行这些工具。服务目录中的凭据、数据和服务二进制保留原权限，无需修改 PowerShell 配置文件。
+
+安装、同一设备重复安装和更新成功后均会检查命令。预检不会注册命令。系统已有同名工具时安装程序会提示并跳过冲突的入口，保留原工具。可以用 `command -v easytier-cli` 或 `Get-Command easytier-cli -All` 检查当前命令指向。找不到入口时，仍可使用第 6 节中的完整路径。
+
+在新版安装包目录可以单独修复命令。Ubuntu 运行 `sudo bash install.sh register-cli` 或选菜单 **11**，Windows 使用管理员 PowerShell 运行以下命令。此操作无需新配置、无需重启服务，也不会更新二进制版本。旧版服务器需按照下一节升级才能启动新管理台。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 register-cli
+```
+
+卸载时只清理本项目创建且能验证归属的入口和本次新增的 Path 项。若命令被替换，安装程序会提示并保留它。
+
 ## 终端管理台
 
 服务器管理员可以通过 SSH 处理与网页审批页相同的申请。使用已有的控制台账号配置，保留网页自身的证书和会话检查。终端访问只允许服务器本机管理员，服务在安装目录下建立权限为 `0600` 的 `admin.sock`，不新增 TCP 或 UDP 端口。

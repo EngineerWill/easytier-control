@@ -28,6 +28,36 @@ import release
 if not WIN:
     import firewall
 
+COMMAND_DIR = Path("/usr/local/bin")
+
+
+def sync_commands(role, *, remove=False, required=False):
+    """Publish only a committed installation. A PATH conflict must not roll back a service."""
+    try:
+        if WIN:
+            import windows_commands
+
+            if HOME != Path(os.environ["ProgramFiles"]) / "EasyTierControl":
+                return
+            messages = windows_commands.sync(HOME, remove=remove)
+        else:
+            import linux_commands
+
+            # Test homes may only publish into their own disposable directory.
+            if HOME != Path("/opt/easytier-control") and not COMMAND_DIR.is_relative_to(HOME):
+                return
+            messages = linux_commands.sync(HOME, role, remove=remove, directory=COMMAND_DIR)
+        for message in messages:
+            print(message)
+    except Exception as exc:
+        note = str(exc) if isinstance(exc, Problem) else type(exc).__name__
+        if required:
+            raise Problem("系统命令注册失败，请检查权限和路径。" + note) from None
+        action = "清理" if remove else "注册"
+        print(f"系统命令{action}未完成。{note}", file=sys.stderr)
+        if not remove:
+            print("可用 register-cli 单独重试，无需重装服务。", file=sys.stderr)
+
 
 def requirements():
     if (
@@ -289,6 +319,7 @@ def install(role, settings, offline, existing, signup=None):
         (HOME / "pending.json").unlink(missing_ok=True)
         print("本机独立身份已生效。业务网配置会自动同步，请在审批页的全部记录查看进度。")
     print("服务已启动 " + SERVICE + " · " + version)
+    sync_commands(role)
     show_status()
 
 
@@ -342,6 +373,9 @@ def manage(args):
     data = HOME / "data"
     action = args.action
     state = read(data / "settings.json")
+    if action == "register-cli":
+        sync_commands(state["role"], required=True)
+        return
     if action == "status":
         show_status()
         return
@@ -373,6 +407,7 @@ def manage(args):
         ):
             raise Problem("已取消。")
         host.unregister()
+        sync_commands(state["role"], remove=True)
         if not WIN:
             firewall.apply(HOME, remove=True)
         dest = HOME / "backups" / ("uninstalled-" + uuid.uuid4().hex)
@@ -410,6 +445,7 @@ def main():
             "status",
             "update",
             "sync-admin",
+            "register-cli",
             "issue",
             "approve",
             "withdraw",
@@ -501,6 +537,7 @@ def main():
             if args.action == "server" and state["network"] != conf:
                 raise Problem("已安装服务器的配置与模板不同，不自动覆盖。")
             print("同一节点已安装，保留原配置及凭据。要升级请执行 update。")
+            sync_commands(state["role"])
             show_status()
             return
         if (HOME / "data").exists() or (HOME / "app").exists():

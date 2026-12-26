@@ -2,6 +2,7 @@
 # Ubuntu 22.04/24.04, amd64. The single-network installer is not invoked.
 set -euo pipefail
 umask 077
+export ETCTL_INSTALL_PATH="${PATH:-}"
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 if [[ $# -eq 0 ]]; then
@@ -13,12 +14,14 @@ if [[ $# -eq 0 ]]; then
     if [[ -f "$root/deploy/etctl.py" ]]; then
         echo '10 终端管理台（申请审批、设备、业务网、通用包）'
     fi
+    echo '11 注册或修复系统命令（无需重启服务）'
     read -rp '请选择 ' answer
     case "$answer" in
         1) set -- server ;; 2) set -- client ;; 3) set -- status ;;
         4) set -- start ;; 5) set -- stop ;; 6) set -- restart ;;
         7) set -- update ;; 8) set -- update --offline ;; 9) set -- uninstall ;;
         10) set -- tui ;;
+        11) set -- register-cli ;;
         0) exit 0 ;; *) echo '无效选项' >&2; exit 2 ;;
     esac
 fi

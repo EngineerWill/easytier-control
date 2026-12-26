@@ -31,9 +31,22 @@
 2. 用户完整解压到空目录，Windows 双击 `install.cmd`，Ubuntu 执行 `sudo bash install.sh client`。保留窗口，向管理员提供核对码。
 3. 管理员核对申请人与屏幕上的 8 位核对码，点击「批准入网」。同名设备会分配不同标识。通过后在「全部记录」查看同步进度，用业务 IP 检查双向通信。
 
+## 安装后的系统命令
+
+Ubuntu 服务器、Ubuntu 客户端和 Windows 客户端安装成功后会自动注册 `easytier-cli` 和 `easytier-core`，并提供两条指定本项目 RPC 的快捷命令。旧版已经占用的同名命令会保留，升级时会修复缺失的入口。
+
+| 目的 | Ubuntu | Windows 新终端 |
+|---|---|---|
+| 管理网节点 | `sudo et-mgmt peer` | `et-mgmt peer` |
+| 业务网节点 | `sudo et-biz peer` | `et-biz peer` |
+| 官方 CLI 版本 | `sudo easytier-cli --version` | `easytier-cli --version` |
+| 核心程序版本 | `sudo easytier-core --version` | `easytier-core --version` |
+
+已安装的电脑可从新版安装包执行 `sudo bash install.sh register-cli` 或在管理员 PowerShell 运行 `.\install.ps1 register-cli`，无需重启服务。服务器的 `sudo etctl` 管理台需要新版服务端，见[命令和更新说明](docs/deploy.md#系统命令)。
+
 ## SSH 终端管理台
 
-在已安装本版服务的 Ubuntu 服务器上，执行 `sudo bash install.sh tui`，也可直接运行 `sudo /opt/easytier-control/app/etctl.py`。旧版先按[部署指南](docs/deploy.md#终端管理台)更新服务端，无需重装客户端。通过 SSH 管理无需浏览器证书，无需开放额外端口。
+在已安装本版服务的 Ubuntu 服务器上，从任意目录运行 `sudo etctl`，也可在服务器包目录执行 `sudo bash install.sh tui`。旧版先按[部署指南](docs/deploy.md#终端管理台)更新服务端，无需重装客户端。通过 SSH 管理无需浏览器证书，无需开放额外端口。
 
 | 在服务器上执行 | 用途 |
 |---|---|

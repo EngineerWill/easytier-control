@@ -3,6 +3,7 @@
 
 import contextlib
 import http.client
+import json
 import os
 import shutil
 import ssl
@@ -10,6 +11,7 @@ import subprocess as sp
 import sys
 import tempfile
 import zipfile
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ import authority
 import config
 import firewall
 import linux as lab
+import linux_commands
 import platform_ops
 import renewal
 import setup
@@ -44,8 +47,10 @@ def create(labenv):
 
 @contextlib.contextmanager
 def service_host(n):
-    """Only substitute the system service manager. Use the real installer and service code."""
+    """Use the real installer with an isolated service manager and command directory."""
     unit = n.dir / "easytier-control.service"
+    commands = n.dir / "local-bin"
+    commands.mkdir(mode=0o700, exist_ok=True)
 
     def system(command, *args):
         if command == "start":
@@ -72,6 +77,9 @@ def service_host(n):
 
     with (
         patch.object(setup, "HOME", n.dir),
+        patch.object(setup, "COMMAND_DIR", commands),
+        # Exclude executables installed on the host from the simulated node's PATH.
+        patch.object(linux_commands, "sync", partial(linux_commands.sync, search=())),
         patch.object(platform_ops, "HOME", n.dir),
         patch.object(platform_ops, "UNIT", unit),
         patch.object(platform_ops, "system", system),
@@ -92,6 +100,34 @@ def start(n):
     note("PASS agent ready " + n.tag)
 
 
+def verify_commands(n, management_ip, business_ip=None):
+    """Execute the installed commands, not the test harness's separate CLI."""
+    directory = n.dir / "local-bin"
+    names = {"easytier-cli", "easytier-core", "et-biz", "et-mgmt"}
+    if n.tag == "cloud":
+        names.add("etctl")
+    verify({p.name for p in directory.iterdir()} == names, "registered commands " + n.tag)
+    version = config.read(n.dir / "version.json")["version"].removeprefix("v")
+
+    def peers(alias):
+        rows = json.loads(lab.run(directory / alias, "-o", "json", "peer", timeout=12).stdout)
+        if not isinstance(rows, list) or not rows:
+            raise AssertionError("missing local peer for " + alias)
+        return {str(row.get(k)).split("/")[0] for row in rows for k in ("ipv4", "cidr")}
+
+    with n.net():
+        for binary in ("easytier-cli", "easytier-core"):
+            result = lab.run(directory / binary, "--version")
+            verify(version in result.stdout, n.tag + " native " + binary)
+        if "etctl" in names:
+            verify("queue" in lab.run(directory / "etctl", "--help").stdout, "etctl launcher")
+        mgmt = peers("et-mgmt")
+        biz = peers("et-biz")
+        verify(management_ip in mgmt and management_ip not in biz, n.tag + " management RPC")
+        if business_ip:
+            verify(business_ip in biz and business_ip not in mgmt, n.tag + " business RPC")
+
+
 def scenario(L):
     s, a, b, c = create(L)
     import socket
@@ -101,6 +137,7 @@ def scenario(L):
         sentinel.bind(("0.0.0.0", 11010))
         sentinel.listen()
     start(s)
+    verify_commands(s, c["MGMT_IP"])
     data = s.dir / "data"
     # A real near-expiry grant triggers the normal client renewal path without changing clocks.
     with patch.object(
@@ -185,14 +222,21 @@ def scenario(L):
         note("approved", result, other)
     wait(lambda: a.has(result) and b.has(other) and a.ping(other), 100, "peer reachability")
     verify(b.ping(result), "real deployment dual network")
+    verify_commands(a, a.mgmt, result)
+    verify_commands(b, b.mgmt, other)
     prior = a.jobs["service"].pid
     start(a)
     verify(prior == a.jobs["service"].pid, "idempotent client install")
+    # Missing commands must be republished on update, not just on first installation.
+    (a.dir / "local-bin" / "et-mgmt").unlink()
     command(a, "update", "--offline")
     wait(lambda: a.ping(other), 50, "after client replacement")
     verify(a.has(result), "address and network retained through update")
+    verify_commands(a, a.mgmt, result)
+    (s.dir / "local-bin" / "etctl").unlink()
     command(s, "update", "--offline")
     wait(lambda: a.ping(other) and webpage(a, ctx), 60, "after server replacement")
+    verify_commands(s, c["MGMT_IP"])
     with s.net():
         check = wait(webop, 45, "registration after server upgrade")
         existing = check.api("GET", "networks")["networks"]
@@ -202,10 +246,15 @@ def scenario(L):
         )
     verify(a.tcp(s.addr, 11010), "old port survives")
     sentinel.close()
+    replacement = b.dir / "local-bin" / "et-biz"
+    config.write(replacement, "other application")
     for node in (a, b, s):
         command(node, "uninstall", "--yes")
+        remaining = set((node.dir / "local-bin").iterdir())
+        verify(remaining == ({replacement} if node is b else set()), "command cleanup " + node.tag)
         with node.net():
             verify(not firewall.current(), "clean firewall " + node.tag)
+    verify(replacement.read_text() == "other application", "replaced command survives uninstall")
     note("OK")
 
 
