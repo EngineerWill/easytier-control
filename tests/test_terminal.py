@@ -101,6 +101,13 @@ class TerminalTests(TestCase):
         self.app.device.assert_called_once_with("approve", "admin-pc", ip="10.240.62.5")
         self.app.decide.assert_not_called()
 
+    def test_repair_is_separate_from_rotation(self):
+        self.app.packages.return_value = ({}, [Path("EasyTier-Admin-one.zip")])
+        self.keys(*"4bq")
+        self.app.packages.assert_called_once_with()
+        self.app.rotate.assert_not_called()
+        self.app.device.assert_not_called()
+
     def test_package_verify_and_rotate(self):
         self.app.package.return_value = dict(path="/tmp/new.zip")
         self.keys(*"4e\nt\x1btROTATE\nq")

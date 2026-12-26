@@ -231,8 +231,12 @@ class Applications:
             }
             base = self.home / "app" / "join-base.zip"
             self.archive.parent.mkdir(mode=0o700, exist_ok=True)
+            # A Windows runner's TEMP may use an 8.3 alias. Compare against the
+            # canonical installation root while still rejecting a redirected downloads/.
             if (
-                self.archive.parent.resolve() != self.archive.parent.absolute()
+                self.home.is_symlink()
+                or self.archive.parent.is_symlink()
+                or self.archive.parent.resolve() != self.home.resolve() / "downloads"
                 or self.archive.is_symlink()
             ):
                 raise Problem("通用安装包路径含链接，已停止。")

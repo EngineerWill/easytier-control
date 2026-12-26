@@ -29,12 +29,12 @@ def fit(text, width):
     return "".join(result) + " " * max(0, width)
 
 
-PAGES = ("待审批", "全部记录", "设备与业务网", "通用安装包")
+PAGES = ("待审批", "全部记录", "设备与业务网", "部署包")
 KEYS = (
     "A 批准    D 拒绝    / 搜索设备名或核对码",
     "A 批准    D 拒绝    / 搜索设备名或核对码",
     "A 授权或改 IP   W 撤业务   X 吊销凭据   N 签发设备   / 搜索",
-    "E 校验或另存安装包    T 更换接入凭据",
+    "E 校验或另存成员包    B 检查并修复两类包    T 更换成员凭据",
 )
 
 
@@ -116,13 +116,15 @@ class Screen:
 
     def package_view(self):
         data = self.data
-        self.line(4, "  EasyTier-Join.zip    Windows / Ubuntu", self.accent)
-        self.line(6, "  服务器     " + data["host"])
-        self.line(7, "  凭据到期   " + stamp(data["expires"]))
-        self.line(8, "  SHA-256")
+        self.line(3, "  普通成员共用 · 申请后须审批", self.accent)
+        self.line(4, "  /opt/easytier-control/downloads/EasyTier-Join.zip")
+        self.line(6, "  服务器  " + data["host"])
+        self.line(7, "  有效至  " + stamp(data["expires"]))
+        self.line(8, "  成员包 SHA-256")
         self.line(9, "  " + data["sha256"], self.c.A_BOLD)
-        self.line(11, "  E  校验当前包，显示服务器路径或另存为新的 ZIP 文件")
-        self.line(12, "  T  使旧包失效。已完成接入的设备继续使用各自的凭据。")
+        self.line(11, "  管理员专属 · 含私钥，按设备分别交付", self.accent)
+        self.line(12, "  /opt/easytier-control/data/exports/<设备>/EasyTier-Admin-<设备>.zip")
+        self.line(13, "  运行 sudo etctl packages 可查看所有有效包的完整路径。")
         if data["paused"] or data["expires"] <= data["now"]:
             self.line(5, "  暂不可用，请检查接入凭据。", self.c.A_BOLD)
 
@@ -284,7 +286,10 @@ class Screen:
         elif self.page == 2:
             self.device_action(key, row)
         elif self.page == 3:
-            if key == "e":
+            if key == "b":
+                _, admins = self.console.packages()
+                self.message = f"已检查成员包和 {len(admins)} 个管理员包。"
+            elif key == "e":
                 path = self.prompt("另存到新 ZIP 的绝对路径，留空仅校验并显示路径")
                 if path is not None:
                     info = self.console.package(path)
@@ -334,7 +339,7 @@ class Screen:
                     self.term, self.message = value, ""
                     self.load(False)
             elif (
-                key in (("a", "d"), ("a", "d"), ("a", "w", "x", "n"), ("e", "t"))[self.page]
+                key in (("a", "d"), ("a", "d"), ("a", "w", "x", "n"), ("e", "t", "b"))[self.page]
                 and self.data
             ):
                 try:

@@ -128,6 +128,14 @@ class IntakeRecoveryTests(TestCase):
             self.app.init_package()
         self.assertEqual(original, self.app.archive.read_bytes())
 
+    def test_never_write_to_redirected_download_directory(self):
+        archive = self.root / "other/EasyTier-Join.zip"
+        archive.parent.mkdir()
+        archive.write_bytes(b"preserve")
+        with patch.object(self.app, "archive", archive), self.assertRaises(config.Problem):
+            self.app.init_package()
+        self.assertEqual(archive.read_bytes(), b"preserve")
+
     def test_unconfirmed_old_grant_blocks_intake_until_reconciled(self):
         self.refuse = True
         with self.assertRaises(config.Problem):
