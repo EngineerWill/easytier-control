@@ -115,11 +115,16 @@ def client_base(path):
     # No server configuration, site grant, private keys or state files in the base ZIP.
     items = payload("windows", None, server=False)
     linux = payload("linux", None, server=False)
-    items.update(
-        {name: value for name, value in linux.items() if not name.endswith("server.conf.example")}
-    )
+    items.update(linux)
     with zipfile.ZipFile(path, "w") as archive:
         for name, value in items.items():
+            relative = name.removeprefix(PREFIX)
+            if relative.endswith(".example") or (
+                relative.startswith("lab/") and relative != "lab/renewal.py"
+            ):
+                continue
+            if relative not in ("install.sh", "install.cmd", "install.ps1"):
+                name = PREFIX + "payload/" + relative
             # A timestamp-only change must not invalidate every deployed site ZIP.
             item = zipfile.ZipInfo(name)
             item.create_system = 3

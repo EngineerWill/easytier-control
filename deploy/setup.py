@@ -507,16 +507,18 @@ def main():
     conf = None
     signup = None
     if args.action in ("server", "client"):
-        source = (args.config or (REPO / (args.action + ".conf"))).resolve()
+        # Client ZIPs keep the two platform launchers and their profile above payload/.
+        root = REPO.parent if REPO.name == "payload" and not (REPO / "install.sh").exists() else REPO
+        source = (args.config or (root / (args.action + ".conf"))).resolve()
         if args.action == "server":
             conf = config.server(source)
             offline = conf["OFFLINE"]
-        elif not args.config and source.exists() and (REPO / "join.json").is_file():
+        elif source.exists() and (root / "join.json").is_file():
             raise Problem(
                 "通用包与专属 client.conf 混在同一目录。请解压到空目录，避免安装错误身份。"
             )
-        elif not args.config and not source.exists() and (REPO / "join.json").is_file():
-            info = join.site(REPO / "join.json")
+        elif not args.config and not source.exists() and (root / "join.json").is_file():
+            info = join.site(root / "join.json")
             signup = {"site": info, "label": args.label}
             offline = info["offline"]
             conf = {

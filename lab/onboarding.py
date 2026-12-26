@@ -70,10 +70,11 @@ def unpack_client(bundle, node, profile):
 def install_bundle(node, base, *args):
     # Use the binaries, service modules and enrollment file from this ZIP. Keep
     # the simulation's service manager, so no process can alter the host's service.
+    resources = base / "payload"
     with (
-        patch.object(d.setup, "REPO", base),
-        patch.object(d.setup, "HERE", base / "deploy"),
-        patch.object(d.setup.release, "ROOT", base),
+        patch.object(d.setup, "REPO", resources),
+        patch.object(d.setup, "HERE", resources / "deploy"),
+        patch.object(d.setup.release, "ROOT", resources),
     ):
         d.command(node, "client", "--offline", *args)
 

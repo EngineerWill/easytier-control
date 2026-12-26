@@ -1,5 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem Let Windows PowerShell resolve its own modules even when called from PowerShell 7.
+set "PSModulePath="
 set "ET_SETUP=%~dp0install.ps1"
 set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS_EXE=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"

@@ -9,20 +9,28 @@ param(
     [switch]$Offline,
     [switch]$Pause,
     [switch]$NoPause,
-    [Parameter(DontShow)] [switch]$Elevated
+    [Parameter(DontShow)] [switch]$Elevated,
+    [Parameter(DontShow)] [string]$CallerSid
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
 $target = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'EasyTierControl'
-$archive=Join-Path $PSScriptRoot 'vendor\python\python-3.14.11-embed-amd64.zip'
+$resources=$PSScriptRoot
+if (!(Test-Path -LiteralPath (Join-Path $resources 'deploy\setup.py') -PathType Leaf)) {
+    $resources=Join-Path $PSScriptRoot 'payload'
+}
+$archive=Join-Path $resources 'vendor\python\python-3.14.11-embed-amd64.zip'
 $hash='52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
 $ownerFile=Join-Path $target '.owner'
 $pythonDir=Join-Path $target 'python'
+$interactive = [Environment]::UserInteractive -and ![Console]::IsInputRedirected -and
+    ([Environment]::GetCommandLineArgs() -notcontains '-NonInteractive')
 
 function Start-ControlAdmin {
     # RunAs joins ArgumentList with spaces. Use -File, never evaluate user input as code.
     $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $opts=@('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$PSCommandPath+'"'),'-Action',$Action,'-Elevated')
+    $opts+=@('-CallerSid',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
     if ($Action -eq 'client' -and !$autoJoin) {
         $path=(Get-Item -LiteralPath $Config -Force).FullName
         $opts+=@('-Config',('"'+$path+'"'))
@@ -34,7 +42,7 @@ function Start-ControlAdmin {
     }
     if ($Offline) { $opts+='-Offline' }
     if ($Check) { $opts+='-Check' }
-    if ($NoPause) { $opts+='-NoPause' } else { $opts+='-Pause' }
+    if ($NoPause -or !$interactive) { $opts+='-NoPause' } else { $opts+='-Pause' }
     Write-Host '需要管理员权限，请在 Windows 授权窗口中确认。'
     try {
         $process=Start-Process -FilePath $exe -ArgumentList $opts -WorkingDirectory $PSScriptRoot -Verb RunAs -PassThru -Wait -ErrorAction Stop
@@ -77,22 +85,61 @@ function Expand-ControlPython([string]$Path) {
     Expand-Archive -LiteralPath $archive -DestinationPath $Path -Force
 }
 
-function Import-AdminCredentials {
+function Test-AdminBrowserCredentials($ca,$bundle,$pass) {
+    $root=[Security.Cryptography.X509Certificates.X509Certificate2]::new($ca)
+    try {
+        if (!(Test-Path -LiteralPath "Cert:\CurrentUser\Root\$($root.Thumbprint)")) { return $false }
+    } finally { $root.Dispose() }
+    # Inspect the expected certificate without persisting another copy of its key.
+    $leaf=[Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        $bundle,$pass,[Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+    try {
+        $cert=Get-Item -LiteralPath "Cert:\CurrentUser\My\$($leaf.Thumbprint)" -ErrorAction SilentlyContinue
+        return ($null -ne $cert -and $cert.HasPrivateKey)
+    } finally { $leaf.Dispose() }
+}
+
+function Import-AdminCredentials([switch]$Offer) {
+    $state=Get-Content -LiteralPath (Join-Path $target 'data\settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($state.role -ne 'client' -or $state.admin -ne $true) {
+        if ($Offer) { return $false }
+        throw '本机没有管理员证书。'
+    }
+    $user=[Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($Elevated -and $user.User.Value -ne $CallerSid) {
+        throw '提权时更换了 Windows 账号。请用浏览器所在的管理员账号运行 .\install.cmd certificate。'
+    }
+    $ip=[ipaddress]::Parse($state.network.MGMT_IP)
+    $dashboard="https://$($ip):$([uint16]$state.network.HTTPS_PORT)/"
     $store=Join-Path $target 'data\admin'
     $ca=Join-Path $store 'ca.crt'
     $bundle=Join-Path $store 'management.p12'
     if (!(Test-Path -LiteralPath $bundle)) {throw '本机没有管理员证书。'}
     $fp=(Get-FileHash -LiteralPath $ca -Algorithm SHA256).Hash
-    $account=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-    Write-Host "将为 Windows 用户 $account 导入私有 CA 和管理员证书。请确认这是浏览器登录账号，并核对服务器 ca.crt 文件 SHA-256。"
-    Write-Host $fp
-    if ((Read-Host '确认信任该 CA 后输入 TRUST') -cne 'TRUST') {throw '已取消导入。'}
     $pass=ConvertTo-SecureString -String ([IO.File]::ReadAllText((Join-Path $store 'password.txt')).Trim()) -AsPlainText -Force
     try {
+        if (Test-AdminBrowserCredentials $ca $bundle $pass) {
+            Write-Host "当前用户的网页证书已就绪。管理地址 $dashboard"
+            return $false
+        }
+        Write-Host "网页管理可选。将为 $($user.Name) 信任本站私有 CA 并导入管理员证书。"
+        Write-Host '请核对浏览器账号及服务器显示的 CA 文件 SHA-256。'
+        Write-Host $fp
+        if ($Offer) { Write-Host "确认后将打开 $dashboard 。直接回车可跳过，不影响组网。" }
+        if ((Read-Host '摘要一致且信任本站时输入 TRUST') -cne 'TRUST') {
+            if ($Offer) { return $true }
+            throw '已取消导入。'
+        }
         $null=Import-PfxCertificate -FilePath $bundle -Password $pass -CertStoreLocation Cert:\CurrentUser\My
         $null=Import-Certificate -FilePath $ca -CertStoreLocation Cert:\CurrentUser\Root
+        if (!(Test-AdminBrowserCredentials $ca $bundle $pass)) { throw '未能确认浏览器证书，请检查当前用户的证书库。' }
     } finally { $pass.Dispose() }
-    Write-Host '已导入当前用户证书库。重开浏览器，访问安装完成时显示的管理地址。'
+    Write-Host "已导入当前用户证书库。如有需要请重开浏览器并访问 $dashboard"
+    if ($Offer) {
+        # Hand off to the desktop shell instead of starting a browser as administrator.
+        Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe') -ArgumentList $dashboard
+        return $true
+    }
 }
 
 $code=0
@@ -124,10 +171,10 @@ try {
         if ($Action -ne 'client' -and !(Test-Path -LiteralPath $ownerFile)) {throw '尚未安装 EasyTierControl。'}
         Initialize-ControlHome
     }
-    if ($Action -eq 'certificate') { Import-AdminCredentials }
+    if ($Action -eq 'certificate') { $null=Import-AdminCredentials }
     else {
         Expand-ControlPython $pythonDir
-        $params=@('-I','-B','-u','-X','utf8',(Join-Path $PSScriptRoot 'deploy\setup.py'),$Action.ToLowerInvariant())
+        $params=@('-I','-B','-u','-X','utf8',(Join-Path $resources 'deploy\setup.py'),$Action.ToLowerInvariant())
         if ($Action -eq 'client') {
             if (!$autoJoin) { $params+=@('--config',(Get-Item -LiteralPath $Config).FullName) }
             elseif ($DeviceName) { $params+=('--label='+$DeviceName) }
@@ -136,6 +183,13 @@ try {
         if ($Offline) { $params+='--offline' }
         & (Join-Path $pythonDir 'python.exe') @params
         $code=$LASTEXITCODE
+        if ($code -eq 0 -and $Action -eq 'client' -and !$Check -and !$autoJoin -and $interactive -and !$NoPause) {
+            try {
+                if (Import-AdminCredentials -Offer) { $waitForEnter=$false }
+            } catch {
+                Write-Warning "客户端已安装。网页设置未完成。$($_.Exception.Message)"
+            }
+        }
     }
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red

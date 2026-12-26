@@ -5,6 +5,9 @@ umask 077
 export ETCTL_INSTALL_PATH="${PATH:-}"
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+resources="$root"
+if [[ ! -f "$resources/deploy/setup.py" ]]; then resources="$root/payload"; fi
+[[ -f "$resources/deploy/setup.py" ]] || { echo '请完整解压安装包后再运行。' >&2; exit 2; }
 if [[ $# -eq 0 && ! -f "$root/deploy/etctl.py" && ( -f "$root/client.conf" || -f "$root/join.json" ) ]]; then
     set -- client
 fi
@@ -69,4 +72,4 @@ if [[ "$check" == no ]]; then
         fi
     fi
 fi
-exec /usr/bin/python3 -I -B -u "$root/deploy/setup.py" "$@"
+exec /usr/bin/python3 -I -B -u "$resources/deploy/setup.py" "$@"
