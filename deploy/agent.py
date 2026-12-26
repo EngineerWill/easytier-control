@@ -2,6 +2,7 @@
 # ruff: noqa: E402
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -469,10 +470,12 @@ class Runtime:
 
     async def run(self):
         listeners = []
+        local = contextlib.AsyncExitStack()
         worker = None
         self.ready_file.unlink(missing_ok=True)
         try:
             if self.server:
+                import local_admin
                 from admission import registration_tls
 
                 await asyncio.to_thread(self.prepare_server)
@@ -493,6 +496,7 @@ class Runtime:
                             limit=16384,
                         )
                     )
+                await local.enter_async_context(local_admin.listen(self.apps))
                 worker = asyncio.create_task(self.process_requests())
             else:
                 listeners.append(
@@ -539,6 +543,7 @@ class Runtime:
         finally:
             for listener in listeners:
                 listener.close()
+            await local.aclose()
             if worker:
                 worker.cancel()
             for job in list(self.jobs):

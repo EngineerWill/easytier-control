@@ -14,6 +14,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import Future
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,7 +23,9 @@ sys.path[:0] = [str(project / "lab"), str(project / "deploy"), str(project)]
 import authority
 import config
 import deployment as d
+import etctl
 import join
+import local_admin
 from linux import note, verify, wait
 
 
@@ -89,6 +92,26 @@ def run(L):
     def decision(row, action):
         return request("/api/decision", dict(id=row["id"], code=row["code"], action=action))[0]
 
+    def local(action, **params):
+        with server.net():
+            return local_admin.request(server.dir, action, **params)
+
+    def devices():
+        with d.service_host(server):
+            return {r["name"]: r for r in etctl.Console().devices()["devices"]}
+
+    def cli(*args):
+        out = io.StringIO()
+        with d.service_host(server), redirect_stdout(out):
+            etctl.main(list(args))
+        return out.getvalue()
+
+    entry = server.dir / "app" / "etctl.py"
+    verify(
+        sp.run([str(entry), "--help"], capture_output=True, timeout=10).returncode == 0,
+        "installed terminal launcher has all dependencies",
+    )
+
     verify(
         not user.tcp(server.addr, desk) and not user.tcp(server.addr, config.JOIN_PORT),
         "no public approval or registration socket",
@@ -128,6 +151,14 @@ def run(L):
         status == 200 and hashlib.sha256(raw).hexdigest() == site_info["sha256"],
         "download authenticated ZIP and checksum",
     )
+    exported = local("export")
+    with Path(exported["path"]).open("rb") as stream:
+        verify(
+            hashlib.file_digest(stream, "sha256").hexdigest()
+            == exported["sha256"]
+            == site_info["sha256"],
+            "local export matches the authenticated download",
+        )
     unpacked = server.dir / "unpacked"
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         assert all(not f.startswith("/") and ".." not in f.split("/") for f in z.namelist())
@@ -164,6 +195,12 @@ def run(L):
     with server.net():
         svc = authority.Web(data)
         wait(lambda: machine_count(svc) == 1, 30, "admin registration")
+    initial = devices()["admin-pc"]
+    verify(
+        initial["admin"] and initial["registered"] and initial["member"] is False,
+        "inventory distinguishes an administrator from a business member",
+    )
+    with server.net():
         admin.biz = svc.approve("admin-pc")
     extra = L.node("reject", 4)
     x = join.application(site, extra.dir, "same-name")["request"]
@@ -218,6 +255,11 @@ def run(L):
             return rows if len(rows) == 2 else None
 
         rows = wait(both, 55, "two simultaneous applications")
+        verify(local("snapshot")["rows"] == rows, "local queue matches the approval page")
+        verify(
+            json.loads(cli("queue", "--all", "--json"))["rows"] == rows,
+            "SSH queue and web approval page agree",
+        )
         verify(
             len({r["name"] for r in rows}) == 2
             and len({r["code"] for r in rows}) == 2
@@ -259,6 +301,12 @@ def run(L):
             and not (data / "devices" / accepted["name"]).exists(),
             "no automatic issuance with stale controller password",
         )
+        try:
+            local("approve", id=accepted["id"], code=accepted["code"])
+        except config.Problem as exc:
+            verify("sync-admin" in str(exc), "local approval detects stale controller password")
+        else:
+            raise AssertionError("local approval accepted stale controller password")
         with server.net():
             try:
                 authority.Web(data).sync_admin("incorrect-test-password")
@@ -276,9 +324,23 @@ def run(L):
                 (data / "admin-login.txt").read_text().splitlines()[-1] == replacement,
                 "admin password synchronized",
             )
+        cli("accept", accepted["name"], "--code", accepted["code"])
+        verify(decision(accepted, "approve") == 409, "web cannot repeat a local approval")
+
+        # Two fresh requests on the same temporary connection need no extra nodes.
+        def pending():
+            req = dict(x, id=secrets.token_hex(16), token=secrets.token_hex(32))
+            reply = join.exchange(site, req, "apply")
+            assert reply["state"] == "pending"
+            return dict(id=req["id"], code=reply["code"])
+
+        refused = pending()
+        local("reject", **refused)
+        verify(decision(refused, "approve") == 409, "web cannot undo a local rejection")
+        unclaimed = pending()
         verify(
-            decision(accepted, "approve") == 200 and decision(accepted, "approve") == 409,
-            "approval once, no duplicate issue",
+            decision(unclaimed, "approve") == 200 and decision(unclaimed, "approve") == 409,
+            "web approval once, no duplicate issue",
         )
     result.result(timeout=100)
     thread.join(timeout=5)
@@ -309,6 +371,21 @@ def run(L):
         user.biz = next(m["allocated_ipv4"] for m in members if m["device_id"] == actual["device"])
     wait(lambda: admin.ping(user.biz) and user.ping(admin.biz), 100, "end-to-end business traffic")
     verify(user.has(user.biz), "one approval to direct business connectivity")
+
+    def online():
+        rows = devices()
+        return (
+            set(rows) == {"admin-pc", actual["name"]}
+            and rows["admin-pc"]["business_ip"] == admin.biz
+            and rows[actual["name"]]["business_ip"] == user.biz
+            and all(
+                r["online"] and r["registered"] and r["member"] and r["business_online"]
+                for r in rows.values()
+            )
+        )
+
+    wait(online, 30, "inventory reports management and business connectivity for both members")
+    verify(local("snapshot")["rows"] == get()["rows"], "approval progress matches both ways")
     first_grant = config.read(data / "bootstrap.json")["grant_id"]
     verify(request("/api/rotate", {"confirm": "rotate"})[0] == 200, "rotate shared credential")
     with server.net():
@@ -317,9 +394,20 @@ def run(L):
             first_grant not in {x["credential_id"] for x in grants},
             "old shared grant revoked in core",
         )
+    changed = get()
+    states = {r["id"]: r["state"] for r in changed["rows"]}
     verify(
-        get()["sha256"] != site_info["sha256"] and user.ping(admin.biz),
+        states[refused["id"]] == "rejected" and states[unclaimed["id"]] == "expired",
+        "rotation expires unclaimed approvals and preserves local rejections",
+    )
+    verify(
+        changed["sha256"] != site_info["sha256"] and user.ping(admin.biz),
         "existing signed device survives shared package change",
+    )
+    local("rotate", confirm="rotate")
+    verify(
+        changed["sha256"] != get()["sha256"] == local("export")["sha256"],
+        "local rotation publishes the same replacement on the approval page",
     )
     verify(not (data / "devices" / rejected["name"]).exists(), "no rejected device material")
     d.command(server, "withdraw", actual["name"])
@@ -330,6 +418,11 @@ def run(L):
             "business removal",
         )
     wait(lambda: not user.has(user.biz), 60, "withdrawn client loses business interface")
+    withdrawn = devices()[actual["name"]]
+    verify(
+        withdrawn["online"] and withdrawn["member"] is False and not withdrawn["business_ip"],
+        "inventory shows revoked business access while management stays connected",
+    )
     time.sleep(7)
     with server.net():
         verify(

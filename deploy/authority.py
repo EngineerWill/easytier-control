@@ -306,6 +306,11 @@ class Web:
         if not any(listed(m) for m in self.api("GET", "machines")["machines"]):
             raise Problem("设备尚未登记或设备标识不一致，请先核对中台设备。")
         members = self.api("GET", path)["members"]
+        if ip and any(
+            m["device_id"] != uid and ip in (m.get("virtual_ipv4"), m.get("allocated_ipv4"))
+            for m in members
+        ):
+            raise Problem("指定业务地址已分配给其他设备。")
         if uid not in {m["device_id"] for m in members}:
             self.api("POST", path, dict(device_ids=[uid]))
         target = path + "/" + uid
@@ -320,6 +325,49 @@ class Web:
             self.api("PATCH", target, {"virtual_ipv4": ip})
         row = next(m for m in self.api("GET", path)["members"] if m["device_id"] == uid)
         return row.get("virtual_ipv4") or row.get("allocated_ipv4")
+
+
+def manage_device(home, action, name, *, ip=None, admin=False):
+    """Share the same server-side operations between setup and the terminal."""
+    from agent import credentials
+
+    data = home / "data"
+    name = device_name(name or "")
+    folder = data / "devices" / name
+
+    def cli(*cmd):
+        return credentials(home / "bin", *cmd)
+
+    with grant_lock(data):
+        if action == "issue":
+            return "已生成专属文件 " + str(enroll(data, cli, name, admin))
+        if not (folder / "authority.json").is_file():
+            raise Problem("设备未登记。通用包申请请在待审批列表处理。")
+        web = Web(data)
+        if action == "approve":
+            try:
+                address = web.approve(name, ip)
+            except ValueError:
+                raise Problem("请核对业务 IP 和设备登记信息。") from None
+            except (Problem, OSError, http.client.HTTPException) as exc:
+                reason = str(exc) if isinstance(exc, Problem) else "控制台通信失败。"
+                raise Problem(reason + "请刷新核对实际授权和业务 IP。") from None
+            return "已提交授权，待设备同步。业务 IP " + str(address or "待分配")
+        web.login()
+        uid = read(folder / "identity.json")["id"]
+        nid = read(data / "business.json")["network_id"]
+        path = f"networks/{nid}/members"
+        if action == "withdraw":
+            # Never let an in-flight automatic approval restore a withdrawn member.
+            save(folder / "manual.json", {"automatic": False})
+            web.api("DELETE", f"{path}/{uid}")
+            return "已移除业务权限，在线同步后生效。管理凭据仍保留。"
+        if action == "revoke":
+            if any(m["device_id"] == uid for m in web.api("GET", path)["members"]):
+                raise Problem("请先撤销业务权限并确认同步，再吊销管理凭据。")
+            Authority(cli, folder / "authority.json").disable()
+            return "已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。"
+        raise Problem("未知设备操作。")
 
 
 def enroll(data, cli, name, admin=False, *, automatic=False):

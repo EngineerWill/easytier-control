@@ -131,6 +131,48 @@ sudo bash install.sh status
 
 如管理员电脑也需要和业务设备互访，待管理端登记后在云端执行 `sudo bash install.sh approve admin-pc`。管理权限和业务网成员资格分别控制。其他手动签发的设备也按实际标识执行此命令。
 
+## 终端管理台
+
+服务器管理员可以通过 SSH 处理与网页审批页相同的申请。使用已有的控制台账号配置，保留网页自身的证书和会话检查。终端访问只允许服务器本机管理员，服务在安装目录下建立权限为 `0600` 的 `admin.sock`，不新增 TCP 或 UDP 端口。
+
+旧版请先按第 3 节备份并在新版 Ubuntu 包目录执行 `sudo bash install.sh update`，更新会短暂重启服务。若要沿用随包的 v2.7.2，可以使用 `sudo bash install.sh update --offline`。只替换安装脚本无法启用新版常驻服务的审批接口。客户端无需重装。
+
+在服务器包目录中执行 `sudo bash install.sh tui`，也可在 `sudo bash install.sh` 菜单选 **10**。离开安装包目录后直接执行 `sudo /opt/easytier-control/app/etctl.py`。使用支持 UTF-8 的交互式终端，建议至少 80 列、24 行。通过 SSH 直接运行命令时可使用 `ssh -t` 分配终端。
+
+| 页面 | 操作 |
+|---|---|
+| **1 待审批** | 按 ↑↓ 选中设备，向申请人核对 8 位核对码。按 A 批准或 D 拒绝，再输入核对码。批准只签发普通设备身份 |
+| **2 全部记录** | 查看领取和业务网同步状态。前两页每 5 秒刷新，已完成的记录保留 7 天。最近一次申请结果不代表当前业务权限 |
+| **3 设备与业务网** | 按 A 授权或修改 IP，留空则保留原地址或自动分配。W 撤销业务权限，X 吊销管理凭据。按提示输入完整设备标识确认。N 手工签发专属文件，输入 USER 或 ADMIN 选择权限，文件含私钥 |
+| **4 通用安装包** | 查看初始凭据有效期和 SHA-256。按 E 校验并显示路径或另存 ZIP。按 T 并输入 ROTATE 更换接入凭据，旧包及待审批、待领取的申请失效，已完成接入的设备不受影响 |
+
+按 Tab 切换页面，PgUp/PgDn 翻页，**/** 搜索设备标识、显示名、地址或核对码，Esc 取消输入或清除搜索，R 刷新，Q 退出。业务地址由控制台分配，中继可见说明中继节点列表中有该地址。缺少该记录时仍需检查设备网卡与端到端通信。数据源不可用时显示「未知」。未匹配本站身份的业务成员可在 `devices` 输出中核对。
+
+### 非交互查询和单条操作
+
+在服务器包目录执行以下命令。查询命令也支持 `--json`。输出包含设备地址及核对码，只应保存在受控终端或受限文件中。
+
+```bash
+sudo bash install.sh queue
+sudo bash install.sh queue --all --search office
+sudo bash install.sh devices --json
+sudo bash install.sh devices --search admin-pc
+sudo bash install.sh join-package
+```
+
+以下操作按需单独执行。将示例标识替换为队列中实际的完整设备标识。交互审批会提示输入申请人的核对码，自动化调用可以传入 `--code`。同名设备需逐一核对。若网页已处理该申请，终端会拒绝重复操作。
+
+| 目的 | 示例 |
+|---|---|
+| 批准通用包的入网申请 | `sudo bash install.sh accept office-1a2b3c4d` |
+| 拒绝通用包的入网申请 | `sudo bash install.sh reject office-1a2b3c4d` |
+| 给已登记的专属设备授权业务网 | `sudo bash install.sh approve admin-pc` |
+| 为已登记设备指定业务 IP | `sudo bash install.sh approve admin-pc --ip 10.240.62.2` |
+| 另存经过校验的通用包，文件权限 0600，目标不可已存在 | `sudo bash install.sh join-package --output /root/EasyTier-Join.zip` |
+| 更换通用接入凭据，需交互确认并重新分发 | `sudo bash install.sh rotate-join` |
+
+管理员和手工签发的设备不会进入通用包审批队列。管理网地址、网页权限和业务成员资格分别核验。设备管理优先用完整标识，业务网主机名可能与标识不同。网页改过 admin 密码后先执行 `sudo bash install.sh sync-admin`。离线设备可能暂时使用旧业务配置，撤权后请确认同步结果。
+
 ## 5　普通用户安装通用包
 
 1. 管理员在审批页点击「下载安装包」，将 `EasyTier-Join.zip` 和页面显示的 SHA-256 通过可信渠道发给用户。服务器也保留一份 `/opt/easytier-control/downloads/EasyTier-Join.zip`。包在服务器初次部署后生成，来自不同站点的包不能混用。

@@ -31,6 +31,19 @@
 2. 用户完整解压到空目录，Windows 双击 `install.cmd`，Ubuntu 执行 `sudo bash install.sh client`。保留窗口，向管理员提供核对码。
 3. 管理员核对申请人与屏幕上的 8 位核对码，点击「批准入网」。同名设备会分配不同标识。通过后在「全部记录」查看同步进度，用业务 IP 检查双向通信。
 
+## SSH 终端管理台
+
+在已安装本版服务的 Ubuntu 服务器上，执行 `sudo bash install.sh tui`，也可直接运行 `sudo /opt/easytier-control/app/etctl.py`。旧版先按[部署指南](docs/deploy.md#终端管理台)更新服务端，无需重装客户端。通过 SSH 管理无需浏览器证书，无需开放额外端口。
+
+| 在服务器上执行 | 用途 |
+|---|---|
+| `sudo bash install.sh queue` | 查通用包的待审批申请、设备标识与核对码 |
+| `sudo bash install.sh queue --all` | 查审批结果和同步进度 |
+| `sudo bash install.sh devices` | 查管理员和普通设备的管理连接、业务授权、实际地址与中继可见性 |
+| `sudo bash install.sh join-package` | 校验通用包并打印本机路径和 SHA-256 |
+
+使用专属 `client.conf` 的管理员不经过待审批队列。按 **3** 进入「设备与业务网」，选中设备后按 **A** 授权或指定业务 IP。使用通用包的新设备在 **1**「待审批」中核对并批准。
+
 ## 两份模板
 
 | 文件 | 用途 |

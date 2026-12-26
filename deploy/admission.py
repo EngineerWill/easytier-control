@@ -126,6 +126,16 @@ class Applications:
                 raise Problem("通用接入凭据已过期，请先更换接入凭据。")
             return self.archive.open("rb")
 
+    def verified_package(self):
+        """Return the already published path only if it matches the active credentials."""
+        with self.lock, self.download() as package:
+            checksum = hashlib.sha256()
+            while block := package.read(1024 * 1024):
+                checksum.update(block)
+            if checksum.hexdigest() != read(self.shared)["sha256"]:
+                raise Problem("通用安装包校验失败，请检查服务状态。")
+            return {"path": str(self.archive), "sha256": checksum.hexdigest()}
+
     def live_grants(self):
         return {c["credential_id"] for c in self.cli("list").get("credentials", [])}
 
@@ -356,6 +366,17 @@ class Applications:
                 save(path, req)
                 return {"state": "received"}
             return {"state": "offered", "bundle": req["bundle"]}
+
+    def checked_decision(self, rid, code, action, admin):
+        """Verify the saved Web login before either UI approves a permanent grant."""
+        if action == "approve":
+            try:
+                Web(self.data).login()
+            except Problem:
+                raise Problem(
+                    "服务端无法登录控制台。如已更改 admin 密码，请在服务器运行 sudo bash install.sh sync-admin 后重试。"
+                ) from None
+        self.decide(rid, code, action, admin)
 
     def decide(self, rid, code, action, admin):
         with self.lock:

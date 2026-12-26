@@ -10,14 +10,23 @@ if [[ $# -eq 0 ]]; then
     echo '5  停止                6  重启'
     echo '7  更新程序            8  手动回退 v2.7.2'
     echo '9  卸载并保留备份      0  退出'
+    if [[ -f "$root/deploy/etctl.py" ]]; then
+        echo '10 终端管理台（申请审批、设备、业务网、通用包）'
+    fi
     read -rp '请选择 ' answer
     case "$answer" in
         1) set -- server ;; 2) set -- client ;; 3) set -- status ;;
         4) set -- start ;; 5) set -- stop ;; 6) set -- restart ;;
         7) set -- update ;; 8) set -- update --offline ;; 9) set -- uninstall ;;
+        10) set -- tui ;;
         0) exit 0 ;; *) echo '无效选项' >&2; exit 2 ;;
     esac
 fi
+case "$1" in
+    tui|queue|devices|accept|reject|join-package|rotate-join)
+        [[ -f "$root/deploy/etctl.py" ]] || { echo '终端管理台需要 Ubuntu 服务器包。' >&2; exit 2; }
+        exec /usr/bin/python3 -I -B -u "$root/deploy/etctl.py" "$@" ;;
+esac
 check=no
 offline=no
 conf="$root/$1.conf"

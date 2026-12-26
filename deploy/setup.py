@@ -18,10 +18,10 @@ import authority
 import config
 import join
 import platform_ops as host
-from agent import credentials, tool
+from agent import tool
 from config import LOOPBACK, VERSION, Problem, read, save, write
 from platform_ops import HOME, SERVICE, WIN
-from renewal import Authority, Retry
+from renewal import Retry
 
 import release
 
@@ -94,8 +94,9 @@ def write_portal(app):
     sys.path.insert(0, str(REPO / "tools"))
     import package
 
-    for name in ("desk.py", "admission.py"):
+    for name in ("desk.py", "admission.py", "local_admin.py", "inventory.py", "etctl.py", "terminal.py"):
         shutil.copyfile(HERE / name, app / name)
+    (app / "etctl.py").chmod(0o700)
     (app / "desk").mkdir()
     for name in ("index.html", "style.css", "desk.js"):
         shutil.copyfile(HERE / "desk" / name, app / "desk" / name)
@@ -314,6 +315,8 @@ def show_status():
         print("账号信息仅保存在 " + str(data / "admin-login.txt"))
         print(f"设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/  登录管理网页后打开。")
         print("普通用户共用安装包 " + str(HOME / "downloads" / "EasyTier-Join.zip"))
+        if (HOME / "app" / "etctl.py").is_file():
+            print("终端管理台  sudo bash install.sh tui  ·  查队列  sudo bash install.sh queue")
         print("以下为管理员或手动签发的专属文件，内含私钥，不要分发给其他人。")
         for path in sorted((data / "exports").glob("*/client.conf")):
             print("  " + str(path))
@@ -324,11 +327,15 @@ def show_status():
                 f"管理员证书目录 {data / 'admin'}；管理地址 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}"
             )
             print(f"同一浏览器登录后打开设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/")
+            if WIN:
+                print("首次登录网页请先核对服务器 CA 摘要，在管理员 PowerShell 运行 .\\install.ps1 certificate。")
         try:
             rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
             print("业务实例已启动，CLI 节点数 " + str(len(rows)))
         except (OSError, Retry, sp.TimeoutExpired):
-            print("尚未取得业务节点列表。首次接入请等待审批和同步，稍后再查看状态。")
+            print("尚未取得业务节点列表。请在服务器用 sudo bash install.sh devices 核对授权和同步状态。")
+            if state["admin"]:
+                print(f"管理员如需业务访问，请在服务器执行 sudo bash install.sh approve {state['name']}。")
 
 
 def manage(args):
@@ -387,46 +394,7 @@ def manage(args):
         authority.Web(data).sync_admin(password)
         print("已验证控制台身份和本站业务网权限，服务端保存的账号信息已更新。")
         return
-    name = config.device_name(args.name or "")
-    if action == "issue":
-        with authority.grant_lock(data):
-            print(
-                "已生成专属文件 "
-                + str(
-                    authority.enroll(
-                        data, lambda *cmd: credentials(HOME / "bin", *cmd), name, args.admin
-                    )
-                )
-            )
-    elif action == "approve":
-        web = authority.Web(data)
-        print("已提交授权，待设备同步。业务 IP " + str(web.approve(name, args.ip)))
-    elif action == "withdraw":
-        web = authority.Web(data)
-        web.login()
-        nid = read(data / "business.json")["network_id"]
-        folder = data / "devices" / name
-        uid = read(folder / "identity.json")["id"]
-        with authority.grant_lock(data):
-            # Never let an in-flight automatic approval restore a withdrawn member.
-            save(folder / "manual.json", {"automatic": False})
-            web.api("DELETE", f"networks/{nid}/members/{uid}")
-        print("业务权限已移除。离线设备重新同步后生效，管理凭据未吊销。")
-    elif action == "revoke":
-        record = data / "devices" / name / "authority.json"
-        if not record.exists():
-            raise Problem("设备未登记")
-        web = authority.Web(data)
-        web.login()
-        uid = read(record.parent / "identity.json")["id"]
-        nid = read(data / "business.json")["network_id"]
-        with authority.grant_lock(data):
-            if any(
-                m["device_id"] == uid for m in web.api("GET", f"networks/{nid}/members")["members"]
-            ):
-                raise Problem("先执行 withdraw 并确认业务授权已清除，再吊销管理网凭据。")
-            Authority(lambda *cmd: credentials(HOME / "bin", *cmd), record).disable()
-        print("已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。")
+    print(authority.manage_device(HOME, action, args.name, ip=args.ip, admin=args.admin))
 
 
 def main():
