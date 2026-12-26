@@ -31,6 +31,9 @@ PUBLIC_HOST=
 """
 H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
 CLIENT_FILES = [
+    "vendor/easytier/windows/official.ps1",
+    "vendor/easytier/windows/standalone.py",
+    "vendor/easytier/windows/README.md",
     "deploy/windows_commands.py",
     "deploy/windows_etctl.ps1",
     "skills/easytier-status/SKILL.md",

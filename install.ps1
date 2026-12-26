@@ -5,6 +5,11 @@ param(
     [Parameter(Position=0)] [string]$Action='client',
     [string]$Config,
     [string]$DeviceName,
+    [Alias('H')] [switch]$Help,
+    [Alias('U')] [switch]$Update,
+    [Alias('X')] [switch]$Uninstall,
+    [string]$Version,
+    [string]$InstallDir,
     [switch]$Check,
     [switch]$Offline,
     [switch]$Pause,
@@ -23,6 +28,43 @@ $archive=Join-Path $resources 'vendor\python\python-3.14.11-embed-amd64.zip'
 $hash='52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
 $ownerFile=Join-Path $target '.owner'
 $pythonDir=Join-Path $target 'python'
+if ($Help) {
+    Write-Host @'
+EasyTier Control · Windows x64
+  install.cmd                           自动识别管理员包或普通成员包
+  install.cmd -Check                    只检查，不安装
+  install.cmd status                    查看本机状态
+  install.cmd start / stop / restart    管理双网服务
+  install.cmd update [-Offline]         更新（-U / -Update）
+  install.cmd uninstall                 卸载并备份（-X / -Uninstall）
+  install.cmd register-cli              注册或修复系统命令
+  install.cmd certificate               核对 CA 并导入当前用户的管理员证书
+  etctl doctor --json                   只读双网诊断
+  install.cmd official -Help            独立模式，File / Remote / CLI / 服务名 / 代理
+  install.ps1 -Version stable           独立安装原生程序，可加 -InstallDir
+  -NoPause 关闭退出等待。不要将管理员包分享给其他人。
+'@
+    exit 0
+}
+if ($Update -or $Uninstall) {
+    if (($Update -and $Uninstall) -or $PSBoundParameters.ContainsKey('Action')) {
+        throw '请选择一种安装操作。'
+    }
+    $Action=if ($Update) {'update'} else {'uninstall'}
+}
+if ($PSBoundParameters.ContainsKey('Version') -or $PSBoundParameters.ContainsKey('InstallDir')) {
+    if ($Action -ne 'client' -or $Config -or $DeviceName -or $PSBoundParameters.ContainsKey('Action')) {
+        throw '独立程序参数不能用于双网服务。'
+    }
+    $options=@('-Version','stable')
+    if ($Version) { $options[1]=$Version }
+    if ($InstallDir) { $options+=@('-InstallDir',$InstallDir) }
+    if ($Offline) { $options+='-Offline' }
+    if ($Check) { $options+='-Check' }
+    if ($NoPause) { $options+='-NoPause' }
+    & (Join-Path $resources 'vendor\easytier\windows\official.ps1') @options
+    exit $LASTEXITCODE
+}
 $interactive = [Environment]::UserInteractive -and ![Console]::IsInputRedirected -and
     ([Environment]::GetCommandLineArgs() -notcontains '-NonInteractive')
 
