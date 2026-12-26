@@ -1,6 +1,6 @@
-# Ubuntu x86_64。复制为 server.conf，必填 PUBLIC_HOST。只填公网 IPv4 或域名。
+# 复制为 server.conf。仅 PUBLIC_HOST 必填，其他字段均可省略。
 PUBLIC_HOST=
-# 首台管理员使用专属文件，多个管理员用英文逗号分隔。普通设备使用后台生成的通用包。
+# 默认管理员设备名 admin-pc。多个管理员用英文逗号分隔，普通成员用通用包。
 ADMIN_DEVICES=admin-pc
 # 仅需兼容旧版逐台发文件时填写。走在线审批时保持为空。
 DEVICES=

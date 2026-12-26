@@ -109,6 +109,28 @@ class DeployTests(TestCase):
         self.assertEqual(v["DEVICES"], [])
         self.assertNotIn(11010, [v[k] for k in config.PORT_KEYS])
 
+    def test_minimal_server_matches_full_template(self):
+        short = "PUBLIC_HOST=198.18.0.1\n"
+        self.assertEqual(self.parse(short), self.parse(self.server))
+        overrides = self.parse(short + "ADMIN_DEVICES=desk,laptop\nOFFLINE=true\n")
+        self.assertEqual(overrides["ADMIN_DEVICES"], ["desk", "laptop"])
+        self.assertIs(overrides["OFFLINE"], True)
+        self.assertEqual(self.parse(short)["ADMIN_DEVICES"], ["admin-pc"])
+        self.assertEqual(set(config.SERVER_DEFAULTS) | {"PUBLIC_HOST"}, config.SERVER_FIELDS)
+
+    def test_minimal_server_keeps_validation_and_client_is_strict(self):
+        for bad in ("", "PUBLIC_HOST=", "PUBLIC_HOST=198.18.0.1\nADMIN_DEVICES=",
+                    "PUBLIC_HOST=198.18.0.1\nOFFLINE=true\nOFFLINE=false"):
+            with self.subTest(bad=bad), self.assertRaises(Problem):
+                self.parse(bad)
+        path = self.folder / "client.conf"
+        path.write_text("SERVER_HOST=198.18.0.1\nDEVICE_NAME=alpha\n", encoding="utf-8")
+        with self.assertRaisesRegex(Problem, "缺少字段"):
+            config.client(path)
+        path.write_bytes(b"\xff\x00")
+        with self.assertRaisesRegex(Problem, "UTF-8"):
+            config.server(path)
+
     def test_invalid_templates(self):
         for invalid in ["PUBLIC_HOST=bad", "FOO=0", "SECRET=ignored", "OFFLINE=true"]:
             with self.assertRaises(Problem):

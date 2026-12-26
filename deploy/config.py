@@ -14,6 +14,19 @@ from pathlib import Path
 SERVER_FIELDS = set(
     "PUBLIC_HOST ADMIN_DEVICES DEVICES MGMT_CIDR BUSINESS_CIDR MGMT_PORT BUSINESS_PORT HTTPS_PORT CONFIG_PORT RENEW_PORT CLIENT_PORT OFFLINE".split()
 )
+SERVER_DEFAULTS = {
+    "ADMIN_DEVICES": "admin-pc",
+    "DEVICES": "",
+    "MGMT_CIDR": "10.240.61.0/24",
+    "BUSINESS_CIDR": "10.240.62.0/24",
+    "MGMT_PORT": "12120",
+    "BUSINESS_PORT": "12110",
+    "HTTPS_PORT": "12443",
+    "CONFIG_PORT": "22120",
+    "RENEW_PORT": "19443",
+    "CLIENT_PORT": "12151",
+    "OFFLINE": "false",
+}
 CLIENT_FIELDS = set("SERVER_HOST DEVICE_NAME OFFLINE ENROLLMENT_B64".split())
 LOOPBACK = {"WEB": 12111, "RAW": 22121, "MGMT": 16788, "BIZ": 16789, "TUNNEL": 16790}
 JOIN_PORT = 19444
@@ -71,20 +84,26 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def prefill(path, fields):
+def prefill(path, fields, *, defaults=None):
     path = Path(path)
     if not path.is_file():
         raise Problem("缺少预填文件 " + path.name)
     if path.stat().st_size > 256 * 1024:
         raise Problem("预填文件太大")
     result = {}
-    for no, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        raise Problem("请将配置文件保存为 UTF-8。") from None
+    for no, line in enumerate(lines, 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         k, sep, v = line.partition("=")
         if not sep or k not in fields or k in result:
             raise Problem(f"配置第 {no} 行字段未知、重复或格式错误。")
         result[k] = v.strip()
+    if defaults:
+        result = defaults | result
     if fields - result.keys():
         raise Problem("缺少字段 " + ", ".join(sorted(fields - result.keys())))
     if result["OFFLINE"] not in ("true", "false"):
@@ -162,7 +181,10 @@ def pool(network):
 
 
 def server(path):
-    d = routing(prefill(path, SERVER_FIELDS))
+    d = prefill(path, SERVER_FIELDS, defaults=SERVER_DEFAULTS)
+    if not d["PUBLIC_HOST"]:
+        raise Problem("请先在 server.conf 填写 PUBLIC_HOST，使用服务器公网 IPv4 或域名。")
+    routing(d)
     for k in ("ADMIN_DEVICES", "DEVICES"):
         d[k] = [device_name(x.strip()) for x in d[k].split(",")] if d[k] else []
     names = d["ADMIN_DEVICES"] + d["DEVICES"]
