@@ -1,0 +1,139 @@
+"""Exercise the Windows console with fake peers, a fake SCM and no elevation."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELLS = [s for s in ("powershell.exe", "pwsh.exe") if shutil.which(s)]
+
+CLI = r"""
+using System;
+public class MockCLI {
+    public static int Main(string[] args) {
+        if (args.Length == 5 && args[2] == "-o" && args[4] == "peer") {
+            bool management = args[1] == "127.0.0.1:16788";
+            var ip = management ? "10.1.0.2" : "10.2.0.1";
+            if (!management && Environment.GetEnvironmentVariable("MOCK_OFFLINE") == "yes")
+                return 5;
+            if (!management && Environment.GetEnvironmentVariable("MOCK_OFFLINE") == "pending") {
+                Console.WriteLine("[{\"cost\":\"Local\"},{\"cost\":\"p2p\",\"ipv4\":\"0.0.0.0\"}]");
+                return 0;
+            }
+            Console.WriteLine("[{\"cost\":\"Local\",\"hostname\":\"not-for-report\",\"ipv4\":\""
+                + ip + "\"},{\"cost\":\"p2p\",\"ipv4\":\""
+                + (management ? "10.1.0.1" : "") + "\"}]");
+            return 0;
+        }
+        Console.WriteLine(string.Join("|",args));
+        return 17;
+    }
+}
+"""
+
+SERVICE = r"""
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+function Get-Service { [pscustomobject]@{Status=$env:MOCK_STATUS} }
+function Get-ItemProperty { [pscustomobject]@{ImagePath='other service'} }
+function Start-Process { throw 'unexpected elevation' }
+function Start-Service { throw 'unexpected service operation' }
+function Stop-Service { throw 'unexpected service operation' }
+function Restart-Service { throw 'unexpected service operation' }
+"""
+
+
+@unittest.skipUnless(os.name == "nt", "Windows shell")
+class WindowsEtctl(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="etctl 新目录 ")
+        cls.addClassCleanup(temp.cleanup)
+        cls.path = Path(temp.name)
+        (cls.path / "tools").mkdir()
+        shutil.copyfile(ROOT / "deploy/windows_etctl.ps1", cls.path / "windows_etctl.ps1")
+        cls.env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; Add-Type -OutputType ConsoleApplication "
+                "-OutputAssembly .\\tools\\easytier-cli.exe -TypeDefinition @'\n" + CLI + "\n'@",
+            ],
+            cwd=cls.path,
+            env=cls.env,
+            check=True,
+            timeout=25,
+        )
+
+    def invoke(self, args, code=0, status="Running", offline="no"):
+        for shell in SHELLS:
+            proc = subprocess.run(
+                [
+                    shell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    SERVICE + r"& .\windows_etctl.ps1 " + args + "; exit $LASTEXITCODE",
+                ],
+                cwd=self.path,
+                capture_output=True,
+                timeout=20,
+                encoding="utf-8-sig",
+                env=dict(self.env, MOCK_STATUS=status, MOCK_OFFLINE=offline),
+            )
+            self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+            yield proc.stdout + proc.stderr
+
+    def test_doctor_distinguishes_relay_from_other_clients(self):
+        for out in self.invoke("doctor --json"):
+            self.assertNotIn("not-for-report", out)
+            data = json.loads(out)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["mgmt"]["ip"], "10.1.0.2")
+            self.assertEqual(data["mgmt"]["ipv4_peers"], 1)
+            self.assertEqual(data["biz"]["ip"], "10.2.0.1")
+            self.assertEqual(data["biz"]["peers"], 1)
+            self.assertEqual(data["biz"]["ipv4_peers"], 0)
+            self.assertIn("中继", data["notes"][0])
+
+    def test_failed_rpc_and_stopped_service(self):
+        for out in self.invoke("doctor --json", 1, offline="pending"):
+            data = json.loads(out)
+            self.assertTrue(data["biz"]["reachable"])
+            self.assertIsNone(data["biz"]["ip"])
+            self.assertEqual(data["biz"]["ipv4_peers"], 0)
+            self.assertIn("授权", data["issues"][0])
+        for out in self.invoke("status --json", 1, offline="yes"):
+            data = json.loads(out)
+            self.assertTrue(data["mgmt"]["reachable"])
+            self.assertFalse(data["biz"]["reachable"])
+            self.assertFalse(data["ok"])
+        for out in self.invoke("status --json", 1, status="Stopped"):
+            data = json.loads(out)
+            self.assertEqual(data["service"]["status"], "Stopped")
+            self.assertFalse(data["mgmt"]["reachable"])
+
+    def test_passthrough_and_exit_codes(self):
+        for cmd, expected in [
+            ("mgmt --no-trunc route", "-p|127.0.0.1:16788|--no-trunc|route"),
+            ("biz node info", "-p|127.0.0.1:16789|node|info"),
+            ("peer", "-p|127.0.0.1:16789|peer"),
+        ]:
+            for out in self.invoke(cmd, 17):
+                self.assertIn(expected, out)
+
+    def test_foreign_service_and_unknown_arguments_are_rejected(self):
+        for out in self.invoke("start", 1):
+            self.assertIn("同名服务", out)
+        for out in self.invoke("stop OtherService", 1):
+            self.assertIn("不接受其他参数", out)
+        for out in self.invoke("uninstall", 2):
+            self.assertIn(r".\install.cmd uninstall", out)

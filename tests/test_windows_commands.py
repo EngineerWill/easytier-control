@@ -51,6 +51,10 @@ class WindowsCommandsTests(TestCase):
             self.assertIn('"%~dp0tools\\easytier-cli.exe" -p 127.0.0.1:' + port + " %*", text)
         self.assertNotIn("-p ", (self.folder / "easytier-cli.cmd").read_text())
         self.assertTrue((self.folder / "easytier-core.cmd").exists())
+        for name in ("easytier-web", "easytier-web-embed"):
+            self.assertIn(name + ".exe", (self.folder / (name + ".cmd")).read_text())
+        self.assertIn("windows_etctl.ps1", (self.folder / "etctl.cmd").read_text())
+        self.assertTrue((self.folder / "windows_etctl.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
         (self.bin / "easytier-cli.exe").write_bytes(b"upgrade")
         (self.folder / "et-biz.cmd").unlink()
         commands.sync(self.home)
@@ -63,6 +67,15 @@ class WindowsCommandsTests(TestCase):
         self.assertFalse(self.folder.exists())
         commands.sync(self.home, remove=True)
         self.assertEqual(self.writes, 2)
+
+    def test_missing_legacy_binary_does_not_break_registration(self):
+        (self.bin / "easytier-web.exe").unlink()
+        commands.sync(self.home)
+        self.assertFalse((self.folder / "easytier-web.cmd").exists())
+        self.assertTrue((self.folder / "etctl.cmd").exists())
+        (self.bin / "easytier-web.exe").write_bytes(b"restored")
+        commands.sync(self.home)
+        self.assertTrue((self.folder / "easytier-web.cmd").exists())
 
     def test_preexisting_path_and_commands_preserved(self):
         other = self.home / "previous"

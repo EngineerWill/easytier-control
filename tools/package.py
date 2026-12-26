@@ -32,6 +32,9 @@ PUBLIC_HOST=
 H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
 CLIENT_FILES = [
     "deploy/windows_commands.py",
+    "deploy/windows_etctl.ps1",
+    "skills/easytier-status/SKILL.md",
+    "skills/easytier-status/scripts/check.cmd",
     "deploy/windows_preflight.py",
     "install.cmd",
     "install.ps1",

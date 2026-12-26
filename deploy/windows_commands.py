@@ -10,7 +10,16 @@ from pathlib import Path
 from config import LOOPBACK, VERSION, Problem, read, save, write
 
 ENVIRONMENT = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-TOOLS = ("easytier-core.exe", "easytier-cli.exe", "Packet.dll", "wintun.dll", "WinDivert64.sys")
+TOOLS = (
+    "easytier-core.exe",
+    "easytier-cli.exe",
+    "easytier-web.exe",
+    "easytier-web-embed.exe",
+    "Packet.dll",
+    "wintun.dll",
+    "WinDivert64.sys",
+)
+CONTROL_SCRIPT = "windows_etctl.ps1"
 
 
 def _machine_path(replace=None):
@@ -70,9 +79,22 @@ def _allow_execution(folder):
 
 
 def _wrappers():
+    yield (
+        "etctl",
+        (
+            '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "PSModulePath="\r\n'
+            'set "ET_PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"\r\n'
+            'if exist "%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe" '
+            'set "ET_PS=%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe"\r\n'
+            '"%ET_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0windows_etctl.ps1" %*\r\n'
+            "exit /b %errorlevel%\r\n"
+        ).encode("ascii"),
+    )
     for name, exe, args in (
         ("easytier-cli", "easytier-cli", ""),
         ("easytier-core", "easytier-core", ""),
+        ("easytier-web", "easytier-web", ""),
+        ("easytier-web-embed", "easytier-web-embed", ""),
         ("et-biz", "easytier-cli", f"-p 127.0.0.1:{LOOPBACK['BIZ']} "),
         ("et-mgmt", "easytier-cli", f"-p 127.0.0.1:{LOOPBACK['MGMT']} "),
     ):
@@ -115,6 +137,9 @@ def sync(home: Path, *, remove=False):
     wrappers = dict(_wrappers())
     files = {name + ".cmd": data for name, data in wrappers.items()}
     files.update({"tools/" + name: None for name in TOOLS})
+    files[CONTROL_SCRIPT] = (
+        Path(__file__).with_name(CONTROL_SCRIPT).read_bytes() if not remove else False
+    )
     # Never replace another tool's command or publish unknown content on PATH.
     expected = {folder / f for f in files} | {tools}
     for directory in (folder, tools):
@@ -131,6 +156,12 @@ def sync(home: Path, *, remove=False):
             if _conflict(name, paths, folder):
                 files[name + ".cmd"] = False
                 notices.append("保留已有命令 " + name + "。")
+        # Older installs omitted one or both web utilities. Keep all other commands usable.
+        for name in ("easytier-web", "easytier-web-embed"):
+            if not (home / "bin" / (name + ".exe")).is_file():
+                files[name + ".cmd"] = False
+                files["tools/" + name + ".exe"] = False
+                notices.append("旧安装缺少 " + name + "，更新后即可使用。")
         tools.mkdir(parents=True, exist_ok=True)
         save(manifest, record)
     if remove and record["added"] and str(folder) in entries:
@@ -158,7 +189,7 @@ def sync(home: Path, *, remove=False):
             continue
         if content is None:
             content = (home / "bin" / path.name).read_bytes()
-        else:
+        elif rel.endswith(".cmd"):
             ready.append(path.stem)
         digest = _digest(content)
         if not path.exists() or digest != owned.get(rel):

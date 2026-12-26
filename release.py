@@ -52,7 +52,7 @@ class Package:
         suffix = ".exe" if self.system == "windows" else ""
         names = [name + suffix for name in ("easytier-core", "easytier-cli", "easytier-web-embed")]
         if suffix:
-            names += ["wintun.dll", "Packet.dll", "WinDivert64.sys"]
+            names += ["easytier-web.exe", "wintun.dll", "Packet.dll", "WinDivert64.sys"]
         return {f"easytier-{self.system}-x86_64/{name}": name for name in names}
 
 
