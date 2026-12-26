@@ -1,0 +1,19 @@
+# Ubuntu x86_64。复制为 server.conf，必填 PUBLIC_HOST。只填公网 IPv4 或域名。
+PUBLIC_HOST=
+# 设备名使用英文、数字和短横线，多个用英文逗号分隔。首次安装自动签发独立文件。
+ADMIN_DEVICES=admin-pc
+DEVICES=office-pc,linux-01
+# 与已有业务网、云内网和各站点路由错开。管理网第一地址留给服务器。
+MGMT_CIDR=10.240.61.0/24
+BUSINESS_CIDR=10.240.62.0/24
+# 仅对公网放行管理入口 TCP 和业务入口 TCP/UDP。不要改动旧网的 11010。
+MGMT_PORT=12120
+BUSINESS_PORT=12110
+# 管理网内部端口，禁止向公网开放
+HTTPS_PORT=12443
+CONFIG_PORT=22120
+RENEW_PORT=19443
+# 每台业务客户端监听的 TCP/UDP 端口，需与旧服务错开。
+CLIENT_PORT=12151
+# false 优先官方稳定版，true 只用随包 v2.7.2。
+OFFLINE=false

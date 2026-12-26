@@ -1,0 +1,258 @@
+"""Run the shipped server/client supervisor in isolated network namespaces."""
+# ruff: noqa: E402
+
+import contextlib
+import http.client
+import os
+import shutil
+import ssl
+import subprocess as sp
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+project = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(project / "lab"), str(project / "deploy"), str(project)]
+import agent
+import authority
+import config
+import firewall
+import linux as lab
+import platform_ops
+import renewal
+import setup
+from linux import Lab, note, verify, wait
+
+
+def create(labenv):
+    s = labenv.node("cloud", 1)
+    a = labenv.node("admin", 2)
+    b = labenv.node("office", 3)
+    for n in (s, a, b):
+        config.write(n.dir / ".owner", config.VERSION)
+    cfg = (
+        (project / "server.conf.example")
+        .read_text()
+        .replace("PUBLIC_HOST=\n", "PUBLIC_HOST=" + s.addr + "\n")
+        .replace("office-pc,linux-01", "")
+    )
+    config.write(s.dir / "server.conf", cfg)
+    v = config.server(s.dir / "server.conf")
+    return s, a, b, v
+
+
+@contextlib.contextmanager
+def service_host(n):
+    """Only substitute the system service manager. Use the real installer and service code."""
+    unit = n.dir / "easytier-control.service"
+
+    def system(command, *args):
+        if command == "start":
+            check = sp.run(
+                ["systemd-analyze", "verify", str(unit)], capture_output=True, timeout=25
+            )
+            if check.returncode:
+                raise RuntimeError("systemd-analyze rejected unit")
+            firewall.apply(n.dir)
+            n.start(
+                "service",
+                ["python3", "-I", "-B", "-u", str(n.dir / "app" / "agent.py"), str(n.dir)],
+            )
+        elif command == "stop":
+            n.stop("service")
+        elif command == "show":
+            proc = n.jobs.get("service")
+            if "--property=LoadState" in args:
+                return sp.CompletedProcess([], 0, "loaded" if unit.exists() else "not-found")
+            return sp.CompletedProcess([], 0, str(proc.pid if proc and proc.poll() is None else 0))
+        elif command not in ("daemon-reload", "enable", "disable"):
+            raise AssertionError("unexpected system operation")
+        return sp.CompletedProcess([], 0, "")
+
+    with (
+        patch.object(setup, "HOME", n.dir),
+        patch.object(platform_ops, "HOME", n.dir),
+        patch.object(platform_ops, "UNIT", unit),
+        patch.object(platform_ops, "system", system),
+        patch.object(setup, "requirements"),
+        n.net(),
+    ):
+        yield
+
+
+def command(n, *args):
+    with service_host(n), patch.object(sys, "argv", ["setup.py", *args]):
+        setup.main()
+
+
+def start(n):
+    role = "server" if n.tag == "cloud" else "client"
+    command(n, role, "--config", str(n.dir / (role + ".conf")), "--offline")
+    note("PASS agent ready " + n.tag)
+
+
+def scenario(L):
+    s, a, b, c = create(L)
+    import socket
+
+    with s.net():
+        sentinel = socket.socket()
+        sentinel.bind(("0.0.0.0", 11010))
+        sentinel.listen()
+    start(s)
+    data = s.dir / "data"
+    # A real near-expiry grant triggers the normal client renewal path without changing clocks.
+    with patch.object(
+        authority, "issue", lambda cli, name, group: renewal.issue(cli, name, group, renewal.WINDOW)
+    ):
+        command(s, "issue", "office-pc")
+    for n, name in ((a, "admin-pc"), (b, "office-pc")):
+        shutil.copyfile(data / "exports" / name / "client.conf", n.dir / "client.conf")
+        obj, _ = config.client(data / "exports" / name / "client.conf")
+        n.mgmt = obj["ip"]
+        start(n)
+    old_id = obj["grant"]["credential_id"]
+
+    def renewed():
+        lease = config.read(b.dir / "data" / "lease.json")
+        return lease["phase"] == "active" and lease["current"]["credential_id"] != old_id
+
+    wait(renewed, 50, "deployed agent renewal")
+    verify(renewed(), "actual TLS renewal confirmed")
+    verify(not b.tcp(c["MGMT_IP"], 12111), "web raw blocked on management address")
+    verify(
+        not any(b.tcp(s.addr, c[k]) for k in ("HTTPS_PORT", "RENEW_PORT", "CONFIG_PORT"))
+        and not b.tcp(s.addr, 22121),
+        "public API/config/renewal blocked",
+    )
+    verify(not b.tcp(s.addr, 12111), "web raw not exposed")
+    verify(not b.ping(a.mgmt), "management endpoint isolation")
+    folder = a.dir / "data" / "admin"
+    pem = folder / "test-user.pem"
+    sp.run(
+        [
+            "openssl",
+            "pkcs12",
+            "-nodes",
+            "-in",
+            str(folder / "management.p12"),
+            "-passin",
+            "stdin",
+            "-out",
+            str(pem),
+        ],
+        input=(folder / "password.txt").read_bytes(),
+        check=True,
+        capture_output=True,
+    )
+    ctx = ssl.create_default_context(cafile=str(folder / "ca.crt"))
+    ctx.load_cert_chain(pem)
+
+    def webpage(node, context):
+        with node.net():
+            h = http.client.HTTPSConnection(
+                c["MGMT_IP"], c["HTTPS_PORT"], timeout=6, context=context
+            )
+            try:
+                h.request("GET", "/")
+                page = h.getresponse()
+                return page.status == 200 and b"<html" in page.read().lower()
+            except (OSError, http.client.HTTPException):
+                return False
+            finally:
+                h.close()
+
+    verify(webpage(a, ctx), "exported browser certificate works")
+    verify(not webpage(b, agent.ctx_client(b.dir / "data")), "ordinary credential denied Web")
+    verify(not webpage(b, ctx), "admin credential on wrong admin address rejected")
+
+    def webop():
+        try:
+            account = authority.Web(data)
+            account.login()
+            ids = account.api("GET", "machines")["machines"]
+            if len(ids) != 2:
+                return False
+            return account
+        except Exception:
+            return False
+
+    with s.net():
+        admin = wait(webop, 30, "machine registration")
+        result = admin.approve("admin-pc")
+        other = admin.approve("office-pc")
+        note("approved", result, other)
+    wait(lambda: a.has(result) and b.has(other) and a.ping(other), 100, "peer reachability")
+    verify(b.ping(result), "real deployment dual network")
+    prior = a.jobs["service"].pid
+    start(a)
+    verify(prior == a.jobs["service"].pid, "idempotent client install")
+    command(a, "update", "--offline")
+    wait(lambda: a.ping(other), 50, "after client replacement")
+    verify(a.has(result), "address and network retained through update")
+    command(s, "update", "--offline")
+    wait(lambda: a.ping(other) and webpage(a, ctx), 60, "after server replacement")
+    with s.net():
+        check = wait(webop, 45, "registration after server upgrade")
+        existing = check.api("GET", "networks")["networks"]
+        verify(
+            len(existing) == 1 and existing[0]["member_count"] == 2,
+            "controller DB survived upgrade",
+        )
+    verify(a.tcp(s.addr, 11010), "old port survives")
+    sentinel.close()
+    for node in (a, b, s):
+        command(node, "uninstall", "--yes")
+        with node.net():
+            verify(not firewall.current(), "clean firewall " + node.tag)
+    note("OK")
+
+
+def main():
+    global archive
+    pkg = lab.initialize()
+    archive = pkg
+    os.environ.clear()
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="deploy-test-") as t:
+        lab.root = Path(t)
+        os.environ.update(
+            HOME=t,
+            PATH="/usr/sbin:/usr/bin:/sbin:/bin",
+            LANG="C.UTF-8",
+            TZ="UTC",
+            XDG_CONFIG_HOME=t,
+            XDG_STATE_HOME=t,
+        )
+        with zipfile.ZipFile(pkg) as z:
+            for binary in ("easytier-web-embed", "easytier-core", "easytier-cli"):
+                p = lab.root / binary
+                p.write_bytes(z.read("easytier-linux-x86_64/" + binary))
+                p.chmod(0o700)
+        lab.cli = str(lab.root / "easytier-cli")
+        L = Lab()
+        try:
+            scenario(L)
+        except Exception:
+            L.diagnose()
+            for n in L.nodes:
+                logfile = n.dir / "service.log"
+                if logfile.exists():
+                    print(
+                        "\n".join(
+                            line[:170]
+                            for line in logfile.read_text(errors="ignore").splitlines()[-12:]
+                            if not any(
+                                x in line.lower()
+                                for x in ["secret", "password", "credential", "tls", "key", "token"]
+                            )
+                        )
+                    )
+            raise
+        finally:
+            L.close()
+
+
+if __name__ == "__main__":
+    main()

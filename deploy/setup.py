@@ -1,0 +1,469 @@
+"""Installer CLI for the parallel network. The single-net service is never managed."""
+# ruff: noqa: E402
+
+import argparse
+import os
+import platform
+import shutil
+import subprocess as sp
+import sys
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path[:0] = [str(HERE), str(REPO / "lab"), str(REPO)]
+import authority
+import config
+import platform_ops as host
+from agent import credentials, tool
+from config import LOOPBACK, VERSION, Problem, read, save, write
+from platform_ops import HOME, SERVICE, WIN
+from renewal import Authority, Retry
+
+import release
+
+if not WIN:
+    import firewall
+
+
+def requirements():
+    if (
+        platform.machine().lower() not in ("amd64", "x86_64")
+        or sys.maxsize <= 2**32
+        or sys.version_info < (3, 10)
+    ):
+        raise Problem("需要 x86_64 和 Python 3.10 或更新版本。")
+    if WIN:
+        return
+    if not Path("/run/systemd/system").is_dir() or not Path("/dev/net/tun").is_char_device():
+        raise Problem("需要 systemd 和 /dev/net/tun。请先检查云服务器是否允许 TUN。")
+    for name in ("ip", "nft", "openssl", "systemctl"):
+        if not shutil.which(name):
+            raise Problem("缺少依赖 " + name + "，请安装 iproute2 nftables openssl。")
+
+
+def verified_release(pkg, archive, dest):
+    import io
+    import zipfile
+
+    raw = release.read_archive(pkg, archive)
+    dest.mkdir(mode=0o700, parents=True)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for member, name in pkg.members.items():
+            path = dest / name
+            with z.open(member) as source, path.open("xb") as out:
+                shutil.copyfileobj(source, out)
+            path.chmod(0o700)
+    if not release.matches_install(pkg, raw, dest):
+        raise Problem("二进制文件校验失败")
+    suffix = ".exe" if WIN else ""
+    for name in ("easytier-core", "easytier-cli", "easytier-web-embed"):
+        path = dest / (name + suffix)
+        result = host.check(path, "--help")
+        if result.returncode:
+            raise Problem(name + " 运行检查失败。")
+        if name == "easytier-core" and not all(
+            x in result.stdout
+            for x in ("--secure-mode", "--config-dir", "--machine-id", "--credential-file")
+        ):
+            raise Problem("官方版本缺少所需的管理参数。")
+    version = host.check(dest / ("easytier-core" + suffix), "--version")
+    if version.returncode or pkg.tag[1:] not in version.stdout:
+        raise Problem("核心版本号与发布标签不匹配。")
+
+
+def write_app(app):
+    app.mkdir(mode=0o700)
+    for name in (
+        "config.py",
+        "agent.py",
+        "authority.py",
+        "firewall.py",
+        "winservice.py",
+        "platform_ops.py",
+    ):
+        shutil.copyfile(HERE / name, app / name)
+    shutil.copyfile(REPO / "lab" / "renewal.py", app / "renewal.py")
+
+
+def initial_data(data, role, settings):
+    data.mkdir(mode=0o700)
+    if role == "server":
+        authority.init_server(data, settings)
+    else:
+        authority.init_client(data, settings)
+
+
+def preflight(role, settings, installed):
+    server = role == "server"
+    if WIN and server:
+        raise Problem("服务器请使用 Ubuntu x86_64。")
+    if not server and settings["grant"]["expiry_unix"] <= time.time():
+        raise Problem("凭据已过期，请重新签发。")
+    net = settings if server else settings["network"]
+    if not installed:
+        host.route_conflicts(net)
+        host.ports(role, net)
+    print(
+        "预检通过，目标角色 "
+        + role
+        + "，管理网 "
+        + net["MGMT_CIDR"]
+        + "，业务网 "
+        + net["BUSINESS_CIDR"]
+    )
+    print(
+        f"服务器 {net['PUBLIC_HOST']}   管理 TCP {net['MGMT_PORT']}   业务 TCP/UDP {net['BUSINESS_PORT']}"
+    )
+    if server:
+        print("请勿向公网开放管理网页、配置、续期或 RPC 端口。")
+    else:
+        print(
+            "设备 "
+            + settings["name"]
+            + "，管理 IP "
+            + settings["ip"]
+            + "，管理员证书 "
+            + ("有" if settings["admin"] else "无")
+        )
+
+
+def wait_started():
+    limit = time.monotonic() + 100
+    last = 0
+    while time.monotonic() < limit:
+        if (HOME / "failure.json").exists():
+            err = read(HOME / "failure.json")
+            raise Problem("进程启动失败 " + err["kind"] + " " + err["detail"])
+        if (HOME / "ready.json").exists():
+            stamp = read(HOME / "ready.json")
+            if stamp["pid"] == host.running_pid() and time.time() - stamp["time"] < 90:
+                return
+        if time.monotonic() > last + 10:
+            print("正在等待本机进程、管理连接和设备认证…", flush=True)
+            last = time.monotonic()
+            if not host.running():
+                raise Problem("服务提前停止，请检查 systemd 日志或 Windows 服务事件。")
+        time.sleep(0.5)
+    raise Problem("启动或设备认证超时。请查管理 TCP 入口、服务器运行状态、网段和设备凭据。")
+
+
+def start_service():
+    for n in ("failure.json", "ready.json"):
+        (HOME / n).unlink(missing_ok=True)
+    host.required("start", SERVICE)
+    wait_started()
+
+
+def guarded_move(source, target):
+    for path in (source, target):
+        if (
+            path.resolve() != path
+            or not path.resolve().is_relative_to(HOME.resolve())
+            or path == HOME
+        ):
+            raise Problem("拒绝移动安装目录以外的文件。")
+    if target.exists():
+        raise Problem("回滚目标已存在。")
+    for attempt in range(12):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            if not WIN or attempt == 11:
+                raise
+            time.sleep(0.4)
+
+
+class Unrecovered(BaseException):
+    pass
+
+
+def install_candidate(pkg, archive, role, settings, existing):
+    job = HOME / "backups" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+    job.mkdir(mode=0o700, parents=True)
+    new = job / "new"
+    new.mkdir(mode=0o700)
+    verified_release(pkg, archive, new / "bin")
+    write_app(new / "app")
+    if not existing:
+        initial_data(new / "data", role, settings)
+    save(new / "version.json", dict(version=pkg.tag, digest=pkg.digest, role=role))
+    paths = ["app", "bin", "data", "version.json"]
+    saved = []
+    placed = []
+    started = False
+    was_running = existing and host.running()
+    if existing:
+        host.stop()
+    try:
+        if existing:
+            for n in paths:
+                guarded_move(HOME / n, job / n)
+                saved.append(n)
+            # SQLite and the previous API's data are kept together, with all processes stopped.
+            shutil.copytree(job / "data", new / "data")
+        for n in paths:
+            guarded_move(new / n, HOME / n)
+            placed.append(n)
+        if not existing:
+            host.register()
+        started = True
+        start_service()
+        return pkg.tag
+    except BaseException:
+        try:
+            if host.owned_service():
+                if not existing:
+                    host.unregister()
+                elif started:
+                    host.stop()
+            if not existing and not WIN:
+                firewall.apply(HOME, remove=True)
+            for name in reversed(placed):
+                guarded_move(HOME / name, new / name)
+            for name in saved:
+                guarded_move(job / name, HOME / name)
+            if was_running:
+                start_service()
+        except BaseException as recovery:
+            raise Unrecovered(
+                f"自动恢复未完成。保留现场 {job}，检查 {SERVICE} 后再操作。"
+            ) from recovery
+        raise
+
+
+def install(role, settings, offline, existing):
+    # Run from a fixed private directory, never the caller's current directory.
+    release.CACHE = HOME / "downloads"
+    system = "windows" if WIN else "linux"
+    print(
+        "采用随附回退包。" if offline else "检查官方最新稳定版，下载或启动失败时回退到随附版本…",
+        flush=True,
+    )
+
+    def attempt(pkg, path):
+        try:
+            return install_candidate(pkg, path, role, settings, existing)
+        except Problem as e:
+            print("本次尝试失败，" + str(e), file=sys.stderr)
+            raise
+
+    version = release.select_and_run(system, attempt, offline=offline)
+    print("服务已启动 " + SERVICE + " · " + version)
+    show_status()
+
+
+def show_status():
+    data = HOME / "data"
+    state = read(data / "settings.json")
+    cfg = state["network"]
+    print("角色 " + state["role"] + "  版本 " + read(HOME / "version.json")["version"])
+    print(
+        "进程 "
+        + str(host.running_pid())
+        + "  管理网 "
+        + cfg["MGMT_CIDR"]
+        + "  业务网 "
+        + cfg["BUSINESS_CIDR"]
+    )
+    healthy = False
+    if (HOME / "ready.json").is_file():
+        stamp = read(HOME / "ready.json")
+        healthy = stamp["pid"] == host.running_pid() and time.time() - stamp["time"] < 100
+    print("最近管理检查 " + ("正常" if healthy else "未就绪或已停止"))
+    if state["role"] == "server":
+        print(f"管理网页 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}  仅限指定设备")
+        print("账号信息仅保存在 " + str(data / "admin-login.txt"))
+        print("按设备分别分发以下文件，内含私钥，不要公开。")
+        for path in sorted((data / "exports").glob("*/client.conf")):
+            print("  " + str(path))
+    else:
+        print("设备 " + state["name"] + "  管理 IP " + state["ip"])
+        if state["admin"]:
+            print(
+                f"管理员证书目录 {data / 'admin'}；管理地址 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}"
+            )
+        try:
+            rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
+            print("业务实例已启动，CLI 节点数 " + str(len(rows)))
+        except (OSError, Retry, sp.TimeoutExpired):
+            print("业务实例尚未就绪，请核对中台登记和审批状态。")
+
+
+def manage(args):
+    data = HOME / "data"
+    action = args.action
+    state = read(data / "settings.json")
+    if action == "status":
+        show_status()
+        return
+    if action == "stop":
+        host.stop()
+        return
+    if action == "start":
+        if not host.running():
+            start_service()
+        show_status()
+        return
+    if action == "restart":
+        host.stop()
+        start_service()
+        show_status()
+        return
+    if action == "update":
+        install(state["role"], None, args.offline, True)
+        return
+    if action == "uninstall":
+        if (
+            not args.yes
+            and input(f"停用并卸载 {SERVICE}，保留本项目备份，输入 DELETE 继续 ") != "DELETE"
+        ):
+            raise Problem("已取消。")
+        host.unregister()
+        if not WIN:
+            firewall.apply(HOME, remove=True)
+        dest = HOME / "backups" / ("uninstalled-" + uuid.uuid4().hex)
+        dest.mkdir(mode=0o700, parents=True)
+        for n in ("app", "bin", "version.json", "data"):
+            guarded_move(HOME / n, dest / n)
+        print("已卸载并保留含密钥的受保护备份 " + str(dest))
+        return
+    if state["role"] != "server" or WIN:
+        raise Problem("请在 Ubuntu 服务器上管理设备。")
+    name = config.device_name(args.name or "")
+    if not host.running():
+        raise Problem("请先启动控制服务。")
+    if action == "issue":
+        print(
+            "已生成专属文件 "
+            + str(
+                authority.enroll(
+                    data, lambda *cmd: credentials(HOME / "bin", *cmd), name, args.admin
+                )
+            )
+        )
+    elif action == "approve":
+        web = authority.Web(data)
+        print("已提交授权，待设备同步。业务 IP " + str(web.approve(name, args.ip)))
+    elif action == "withdraw":
+        web = authority.Web(data)
+        web.login()
+        nid = read(data / "business.json")["network_id"]
+        uid = read(data / "devices" / name / "identity.json")["id"]
+        web.api("DELETE", f"networks/{nid}/members/{uid}")
+        print("业务权限已移除。离线设备重新同步后生效，管理凭据未吊销。")
+    elif action == "revoke":
+        record = data / "devices" / name / "authority.json"
+        if not record.exists():
+            raise Problem("设备未登记")
+        web = authority.Web(data)
+        web.login()
+        uid = read(record.parent / "identity.json")["id"]
+        nid = read(data / "business.json")["network_id"]
+        if any(m["device_id"] == uid for m in web.api("GET", f"networks/{nid}/members")["members"]):
+            raise Problem("先执行 withdraw 并确认业务授权已清除，再吊销管理网凭据。")
+        with authority.grant_lock(data):
+            Authority(lambda *cmd: credentials(HOME / "bin", *cmd), record).disable()
+        print("已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="EasyTier Control 平行部署")
+    ap.add_argument(
+        "action",
+        choices=(
+            "server",
+            "client",
+            "start",
+            "stop",
+            "restart",
+            "status",
+            "update",
+            "issue",
+            "approve",
+            "withdraw",
+            "revoke",
+            "uninstall",
+        ),
+    )
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--config", type=Path)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--admin", action="store_true")
+    ap.add_argument("--yes", action="store_true")
+    ap.add_argument("--ip")
+    args = ap.parse_args()
+    os.umask(0o077)
+    if args.check and args.action not in ("server", "client"):
+        raise Problem("预检仅支持 server/client。")
+    if args.name and args.action not in ("issue", "approve", "withdraw", "revoke"):
+        raise Problem("无法识别的额外参数")
+    conf = None
+    if args.action in ("server", "client"):
+        source = (args.config or (REPO / (args.action + ".conf"))).resolve()
+        if args.action == "server":
+            conf = config.server(source)
+            offline = conf["OFFLINE"]
+        else:
+            conf, offline = config.client(source)
+        if args.check:
+            preflight(args.action, conf, False)
+            print("仅检查模板、端口和网段。未执行部署，未验证异地连通性。")
+            return
+    requirements()
+    if WIN:
+        import ctypes
+
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            raise Problem("需要管理员权限。")
+    elif os.geteuid() != 0:
+        raise Problem("请使用 sudo")
+    host.assert_home()
+    existing = host.owned_service()
+    if not existing and conf is None:
+        raise Problem("未安装本项目服务。")
+    if existing and not (HOME / "data" / "settings.json").is_file():
+        raise Problem("同名服务缺少本项目配置，已停止。")
+    if not HOME.exists():
+        if WIN:
+            raise Problem("请从 install.ps1 启动以设置目录权限。")
+        HOME.mkdir(mode=0o700)
+        write(HOME / ".owner", VERSION)
+    with host.mutex():
+        if existing != host.owned_service():
+            raise Problem("服务发生变化，请重新运行。")
+        if conf is None:
+            manage(args)
+            return
+        if existing:
+            state = read(HOME / "data" / "settings.json")
+            if state["role"] != args.action:
+                raise Problem("该机器已安装其他角色。")
+            if args.action == "client" and state["device"] != conf["device"]:
+                raise Problem("本机已绑定其他设备，不替换凭据。")
+            if args.action == "server" and state["network"] != conf:
+                raise Problem("已安装服务器的配置与模板不同，不自动覆盖。")
+            print("同一节点已安装，保留原配置及凭据。要升级请执行 update。")
+            show_status()
+            return
+        if (HOME / "data").exists() or (HOME / "app").exists():
+            raise Problem("安装目录存在未完成的部署，请先检查。")
+        if not WIN and firewall.current():
+            raise Problem("同名防火墙表已存在，请检查。")
+        preflight(args.action, conf, False)
+        install(args.action, conf, args.offline or offline, False)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Problem, Unrecovered) as err:
+        print("操作未完成。" + str(err), file=sys.stderr)
+        sys.exit(1)
+    except Exception as err:
+        print(f"操作失败（{type(err).__name__}），请核对输入、依赖及服务状态。", file=sys.stderr)
+        sys.exit(1)

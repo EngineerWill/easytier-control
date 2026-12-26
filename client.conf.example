@@ -1,0 +1,8 @@
+# Windows / Linux 共用。服务器 issue 或首次安装会生成填好的 client.conf。
+# 每台机器必须使用自己的原件。下方字段用于说明，不要把旧网密钥填入本模板。
+SERVER_HOST=
+DEVICE_NAME=
+# true 强制离线。只影响软件获取，不影响组网。
+OFFLINE=false
+# 由服务器自动写入的专属凭据和证书，视为明文私钥保护，禁止提交、公开或跨设备复用。
+ENROLLMENT_B64=

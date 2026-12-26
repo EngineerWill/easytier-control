@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Ubuntu 22.04/24.04, amd64. The single-network installer is not invoked.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+if [[ $# -eq 0 ]]; then
+    echo '1  部署云服务器        2  安装客户端'
+    echo '3  查看状态            4  启动'
+    echo '5  停止                6  重启'
+    echo '7  更新程序            8  手动回退 v2.7.2'
+    echo '9  卸载并保留备份      0  退出'
+    read -rp '请选择 ' answer
+    case "$answer" in
+        1) set -- server ;; 2) set -- client ;; 3) set -- status ;;
+        4) set -- start ;; 5) set -- stop ;; 6) set -- restart ;;
+        7) set -- update ;; 8) set -- update --offline ;; 9) set -- uninstall ;;
+        0) exit 0 ;; *) echo '无效选项' >&2; exit 2 ;;
+    esac
+fi
+check=no
+offline=no
+conf="$root/$1.conf"
+last=''
+for arg in "$@"; do
+    if [[ "$last" == --config ]]; then conf=$arg; fi
+    case "$arg" in
+        --check|-h|--help) check=yes ;;
+        --offline) offline=yes ;;
+        --config=*) conf=$(printf '%s' "$arg" | cut -d= -f2-) ;;
+    esac
+    last=$arg
+done
+if [[ "$check" == no ]]; then
+    [[ $EUID -eq 0 ]] || { echo '请使用 sudo bash install.sh 操作' >&2; exit 1; }
+    if [[ "$1" == server || "$1" == client ]]; then
+        [[ -f "$conf" ]] || { echo "缺少 $conf，请参考 README 准备预填文件。" >&2; exit 2; }
+        if grep -Eq '^OFFLINE=true[[:space:]]*$' "$conf"; then offline=yes; fi
+        [[ -d /run/systemd/system && -c /dev/net/tun && $(uname -m) == x86_64 ]] || { echo '需要 x86_64 Ubuntu、systemd 和 TUN。' >&2; exit 2; }
+        missing=()
+        command -v python3 >/dev/null || missing+=(python3)
+        command -v ip >/dev/null || missing+=(iproute2)
+        command -v nft >/dev/null || missing+=(nftables)
+        command -v openssl >/dev/null || missing+=(openssl)
+        [[ -s /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
+        if (( ${#missing[@]} )); then
+            echo "缺少依赖：${missing[*]}"
+            [[ $offline == no ]] || exit 2
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+        fi
+    fi
+fi
+exec /usr/bin/python3 -I -B -u "$root/deploy/setup.py" "$@"
