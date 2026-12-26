@@ -119,11 +119,14 @@ def client_base(path):
     )
     with zipfile.ZipFile(path, "w") as archive:
         for name, value in items.items():
-            archive.writestr(
-                name,
-                value,
-                compress_type=zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED,
+            # A timestamp-only change must not invalidate every deployed site ZIP.
+            item = zipfile.ZipInfo(name)
+            item.create_system = 3
+            item.external_attr = (0o100700 if name.endswith(".sh") else 0o100600) << 16
+            item.compress_type = (
+                zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED
             )
+            archive.writestr(item, value)
 
 
 def pack(out, osname, prefill=None):

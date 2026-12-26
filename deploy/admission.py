@@ -94,6 +94,13 @@ def validate_request(body):
         raise Problem("申请信息无效")
 
 
+def _stream_hash(file):
+    digest = hashlib.sha256()
+    for block in iter(lambda: file.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest
+
+
 class Applications:
     """Single process, durable per-request state. Only authorized ordinary identities can be issued."""
 
@@ -129,12 +136,18 @@ class Applications:
     def verified_package(self):
         """Return the already published path only if it matches the active credentials."""
         with self.lock, self.download() as package:
-            checksum = hashlib.sha256()
-            while block := package.read(1024 * 1024):
-                checksum.update(block)
+            checksum = _stream_hash(package)
             if checksum.hexdigest() != read(self.shared)["sha256"]:
                 raise Problem("通用安装包校验失败，请检查服务状态。")
             return {"path": str(self.archive), "sha256": checksum.hexdigest()}
+
+    def _save_checksum(self, digest):
+        path = self.archive.with_suffix(".zip.sha256")
+        text = f"{digest}  {self.archive.name}\n"
+        if path.is_symlink():
+            raise Problem("拒绝向链接写入通用包校验值。")
+        if not path.exists() or path.stat().st_size > 200 or path.read_bytes() != text.encode():
+            write(path, text)
 
     def live_grants(self):
         return {c["credential_id"] for c in self.cli("list").get("credentials", [])}
@@ -218,32 +231,40 @@ class Applications:
             }
             base = self.home / "app" / "join-base.zip"
             self.archive.parent.mkdir(mode=0o700, exist_ok=True)
-            build = hashlib.sha256()
+            if (
+                self.archive.parent.resolve() != self.archive.parent.absolute()
+                or self.archive.is_symlink()
+            ):
+                raise Problem("通用安装包路径含链接，已停止。")
             with base.open("rb") as src:
-                while block := src.read(1048576):
-                    build.update(block)
+                build = _stream_hash(src)
             text = json.dumps(profile, sort_keys=True)
             build.update(text.encode())
-            if (
-                not create
-                and value.get("build") == build.hexdigest()
-                and self.archive.exists()
-                and value.get("sha256") == hashlib.sha256(self.archive.read_bytes()).hexdigest()
-            ):
-                self.paused = False
-                return
+            if not create and value.get("build") == build.hexdigest() and self.archive.exists():
+                with self.archive.open("rb") as current:
+                    if value.get("sha256") == _stream_hash(current).hexdigest():
+                        self._save_checksum(value["sha256"])
+                        self.paused = False
+                        return
             with tempfile.TemporaryDirectory(dir=self.archive.parent) as tmp:
                 dest = Path(tmp) / self.archive.name
                 shutil.copyfile(base, dest)
+                dest.chmod(0o600)
                 with zipfile.ZipFile(dest, "a") as z:
-                    z.writestr("easytier-control/join.json", text + "\n")
-                value.update(
-                    build=build.hexdigest(),
-                    sha256=hashlib.sha256(dest.read_bytes()).hexdigest(),
-                )
+                    if any(
+                        n.lower().endswith(
+                            (".conf", ".json", ".key", ".pem", ".p12", ".pfx", ".crt")
+                        )
+                        for n in z.namelist()
+                    ):
+                        raise Problem("通用包模板含凭据或站点配置，已停止发布。")
+                    z.writestr(zipfile.ZipInfo("easytier-control/join.json"), text + "\n")
+                with dest.open("rb") as finished:
+                    value.update(build=build.hexdigest(), sha256=_stream_hash(finished).hexdigest())
                 # Profile is the commit point. A missing or mismatched archive is rebuilt on retry.
                 save(self.shared, value)
                 os.replace(dest, self.archive)
+                self._save_checksum(value["sha256"])
             if create:
                 self.finish_change(value, live)
             self.paused = False

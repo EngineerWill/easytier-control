@@ -104,6 +104,30 @@ class IntakeRecoveryTests(TestCase):
                 profile = json.loads(z.read("easytier-control/join.json"))
                 self.assertEqual(profile["grant"], value["secret"])
 
+    def test_repair_preserves_grants_and_pending_application(self):
+        package = self.app.archive
+        digest = package.with_suffix(".zip.sha256")
+        original = package.read_bytes()
+        expected = hashlib.sha256(original).hexdigest() + "  EasyTier-Join.zip\n"
+        self.assertEqual(digest.read_text(), expected)
+        digest.unlink()
+        with patch.object(admission.shutil, "copyfile", side_effect=AssertionError("rebuilt")):
+            self.app.init_package()
+        self.assertEqual(digest.read_text(), expected)
+        package.write_bytes(b"interrupted")
+        self.app.init_package()
+        self.assertEqual(package.read_bytes(), original)
+        self.assertEqual(config.read(self.app.shared)["grant_id"], self.initial)
+        self.assertEqual(self.app.request(self.src, self.request)["state"], "pending")
+
+    def test_mixed_template_does_not_replace_member_archive(self):
+        original = self.app.archive.read_bytes()
+        with zipfile.ZipFile(self.root / "app/join-base.zip", "a") as archive:
+            archive.writestr("easytier-control/client.conf", "must not be shared")
+        with self.assertRaisesRegex(config.Problem, "模板"):
+            self.app.init_package()
+        self.assertEqual(original, self.app.archive.read_bytes())
+
     def test_unconfirmed_old_grant_blocks_intake_until_reconciled(self):
         self.refuse = True
         with self.assertRaises(config.Problem):
