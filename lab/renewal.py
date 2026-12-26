@@ -1,16 +1,15 @@
-"""Annual management-grant rotation. No host service or scheduled task is installed.
+"""Annual management-grant rotation shared by the supervisor and isolation tests.
 
-The single-writer authority and the client tick run in the isolated test harness.
 The caller supplies an authenticated transport and the platform's reconnect hook.
 """
 
 import json
-import os
 import secrets
-import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from config import save
 
 DAY = 86400
 VALIDITY = 365 * DAY
@@ -24,26 +23,6 @@ class Refused(Exception):
 
 class Retry(Exception):
     """A connection or a confirmation was interrupted."""
-
-
-def save(path: Path, payload: dict):
-    """Replace a file inside the private per-process test directory."""
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, mode="w", encoding="utf-8", delete=False
-    ) as out:
-        tmp = Path(out.name)
-        try:
-            json.dump(payload, out)
-            out.flush()
-            os.fsync(out.fileno())
-        except BaseException:
-            out.close()
-            tmp.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

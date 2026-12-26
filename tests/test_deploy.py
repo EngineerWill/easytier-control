@@ -1,6 +1,8 @@
 """Installer contract tests. Never call a system service or bind an external address."""
 
 # ruff: noqa: E402
+import os
+import socket
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -135,6 +137,45 @@ class DeployTests(TestCase):
         with self.assertRaises(Problem):
             config.client(path)
 
+    def test_windows_file_busy_is_retried_without_deleting_old_state(self):
+        path = self.home / "active.json"
+        config.save(path, {"version": 1})
+        actual = os.replace
+        codes = [5, 32, 33]
+
+        def locked(source, target):
+            self.assertEqual(config.read(target), {"version": 1})
+            if codes:
+                err = PermissionError("busy")
+                err.winerror = codes.pop()
+                raise err
+            actual(source, target)
+
+        with (
+            patch.object(config.os, "replace", side_effect=locked),
+            patch.object(config.time, "sleep") as delay,
+        ):
+            config.save(path, {"version": 2})
+        self.assertEqual(delay.call_count, 3)
+        self.assertEqual(config.read(path), {"version": 2})
+
+    def test_persistent_file_lock_or_non_windows_error_preserves_old_state(self):
+        path = self.home / "active.json"
+        config.save(path, {"version": 1})
+        for code, attempts in [(5, 6), (112, 1), (None, 1)]:
+            err = PermissionError("busy")
+            if code is not None:
+                err.winerror = code
+            with (
+                patch.object(config.os, "replace", side_effect=err) as replace,
+                patch.object(config.time, "sleep"),
+            ):
+                with self.assertRaises(PermissionError):
+                    config.save(path, {"version": 2})
+                self.assertEqual(replace.call_count, attempts)
+                self.assertEqual(config.read(path), {"version": 1})
+                self.assertEqual(list(self.home.iterdir()), [path])
+
     def test_rejected_application_leaves_no_service_or_binaries(self):
         receipt = self.home / "pending.json"
         config.save(receipt, {"id": "keep"})
@@ -188,6 +229,43 @@ class DeployTests(TestCase):
         with self.assertRaises(Problem):
             setup.guarded_move(bad, self.home / "outside")
         self.assertTrue(bad.exists())
+
+    def test_upgrade_checks_new_listeners_before_stopping_the_server(self):
+        self.install("v2.7.2")
+        config.save(
+            self.home / "data" / "settings.json",
+            {"role": "server", "network": self.parse(self.server)},
+        )
+        with (
+            patch.object(platform_ops, "check_ports", side_effect=Problem("busy")) as probe,
+            patch.object(setup, "install") as installer,
+        ):
+            with self.assertRaisesRegex(Problem, "busy"):
+                setup.manage(SimpleNamespace(action="update", offline=True))
+            self.assertEqual(
+                set(probe.call_args.args[0]),
+                {
+                    (p, t, "")
+                    for p in (12445, 19444)
+                    for t in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
+                },
+            )
+            self.assertTrue(self.up)
+            installer.assert_not_called()
+            config.write(self.home / "app" / "admission.py", "current version")
+            setup.manage(SimpleNamespace(action="update", offline=True))
+            installer.assert_called_once()
+
+    def test_legacy_custom_port_conflict_stops_update_before_install(self):
+        self.install("v2.7.2")
+        cfg = self.parse(self.server)
+        cfg["RENEW_PORT"] = 19444
+        config.save(self.home / "data" / "settings.json", {"role": "server", "network": cfg})
+        with patch.object(setup, "install") as installer:
+            with self.assertRaisesRegex(Problem, "端口冲突"):
+                setup.manage(SimpleNamespace(action="update", offline=True))
+            installer.assert_not_called()
+            self.assertTrue(self.up)
 
     def test_new_cli_arguments(self):
         self.assertIn(" -I -B ", platform_ops.command(self.home))

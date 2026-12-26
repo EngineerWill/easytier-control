@@ -106,6 +106,9 @@ class Applications:
         self.folder = self.data / "applications"
         self.folder.mkdir(mode=0o700, exist_ok=True)
         self.shared = self.data / "bootstrap.json"
+        self.change = self.data / "intake-change.json"
+        self.paused = False
+        self.next_repair = 0
         self.archive = self.home / "downloads" / "EasyTier-Join.zip"
         self.lock = threading.RLock()
         self.limit = {}
@@ -117,21 +120,59 @@ class Applications:
 
     def download(self):
         with self.lock:
+            if self.intake_paused():
+                raise Problem("接入凭据正在恢复，请稍后重试。")
             if read(self.shared)["expires"] <= self.now():
                 raise Problem("通用接入凭据已过期，请先更换接入凭据。")
             return self.archive.open("rb")
 
+    def live_grants(self):
+        return {c["credential_id"] for c in self.cli("list").get("credentials", [])}
+
+    def finish_change(self, profile, live):
+        """Retire the old grant after commit, or the uncommitted candidate after an interruption."""
+        change = read(self.change)
+        active = profile["grant_id"] if profile else ""
+        if active not in (change["candidate"], change["previous"]):
+            raise Problem("通用接入状态不一致，请检查备份。")
+        committed = active == change["candidate"]
+        stale = change["previous"] if committed else change["candidate"]
+        if stale and stale != active and stale in live:
+            self.cli("revoke", stale)
+            if stale in self.live_grants():
+                raise Problem("旧接入凭据吊销未确认，正在重试。")
+        if committed and change["previous"]:
+            for path, req in self.records():
+                if req["state"] in ("pending", "approved"):
+                    req.update(state="expired", updated=self.now())
+                    save(path, req)
+        self.change.unlink()
+
     def init_package(self, force=False):
-        """Build from a fixed allow-list bundle without any administrator enrollment or server files."""
+        """Publish the site ZIP and retire obsolete grants before accepting new requests."""
         with self.lock, grant_lock(self.data):
+            if force and self.intake_paused():
+                raise Problem("上次凭据变更未完成，服务将自动重试。")
+            self.paused = True
+            self.next_repair = self.now() + 10
             prev = read(self.shared) if self.shared.exists() else None
             mgmt = read(self.data / "secrets.json")["mgmt_name"]
-            live = {c["credential_id"] for c in self.cli("list").get("credentials", [])}
+            live = self.live_grants()
+            if self.change.exists():
+                # If generation failed before publication, the user's rotation request is still due.
+                force = not prev or read(self.change)["candidate"] != prev["grant_id"]
+                self.finish_change(prev, live)
+                live = self.live_grants()
             create = (
                 force or not prev or prev["expires"] <= self.now() or prev["grant_id"] not in live
             )
             if create:
                 grant_id = "intake-" + uuid.uuid4().hex
+                # Journal before the first external side effect. No secrets go in this file.
+                save(
+                    self.change,
+                    {"candidate": grant_id, "previous": prev["grant_id"] if prev else ""},
+                )
                 grant = self.cli(
                     "generate",
                     "--ttl",
@@ -143,6 +184,8 @@ class Applications:
                     "--reusable",
                     "true",
                 )
+                if grant.get("credential_id") != grant_id or not grant.get("credential_secret"):
+                    raise Problem("临时凭据签发未确认。")
                 value = {
                     "grant_id": grant_id,
                     "expires": int(grant["expiry_unix"]),
@@ -177,31 +220,26 @@ class Applications:
                 and self.archive.exists()
                 and value.get("sha256") == hashlib.sha256(self.archive.read_bytes()).hexdigest()
             ):
+                self.paused = False
                 return
-            try:
-                with tempfile.TemporaryDirectory(dir=self.archive.parent) as tmp:
-                    dest = Path(tmp) / self.archive.name
-                    shutil.copyfile(base, dest)
-                    with zipfile.ZipFile(dest, "a") as z:
-                        z.writestr("easytier-control/join.json", text + "\n")
-                    value.update(
-                        build=build.hexdigest(),
-                        sha256=hashlib.sha256(dest.read_bytes()).hexdigest(),
-                    )
-                    os.replace(dest, self.archive)
-                    save(self.shared, value)
-            except BaseException:
-                if create:
-                    self.cli("revoke", value["grant_id"])
-                raise
-            if create and prev and prev["grant_id"] in live:
-                if not self.cli("revoke", prev["grant_id"]).get("success"):
-                    raise Problem("旧接入凭据吊销未确认，请检查管理核心")
-            if create and prev:
-                for path, req in self.records():
-                    if req["state"] in ("pending", "approved"):
-                        req.update(state="expired", updated=self.now())
-                        save(path, req)
+            with tempfile.TemporaryDirectory(dir=self.archive.parent) as tmp:
+                dest = Path(tmp) / self.archive.name
+                shutil.copyfile(base, dest)
+                with zipfile.ZipFile(dest, "a") as z:
+                    z.writestr("easytier-control/join.json", text + "\n")
+                value.update(
+                    build=build.hexdigest(),
+                    sha256=hashlib.sha256(dest.read_bytes()).hexdigest(),
+                )
+                # Profile is the commit point. A missing or mismatched archive is rebuilt on retry.
+                save(self.shared, value)
+                os.replace(dest, self.archive)
+            if create:
+                self.finish_change(value, live)
+            self.paused = False
+
+    def intake_paused(self):
+        return self.paused or self.change.exists()
 
     def records(self):
         for path in self.folder.glob("*.json"):
@@ -248,7 +286,7 @@ class Applications:
     def request(self, src, body):
         validate_request(body)
         with self.lock:
-            if not self.throttle(src):
+            if self.intake_paused() or not self.throttle(src):
                 return {"state": "busy"}
             now = self.now()
             rid = body["id"]
@@ -322,6 +360,8 @@ class Applications:
     def decide(self, rid, code, action, admin):
         with self.lock:
             path = self.path(rid)
+            if self.intake_paused():
+                raise Problem("接入凭据正在恢复，请稍后重试。")
             if not path.exists():
                 raise Problem("申请不存在")
             req = read(path)
@@ -362,6 +402,7 @@ class Applications:
             rows.sort(key=lambda x: (x["state"] == "pending", x["updated"]), reverse=True)
             return dict(
                 rows=rows,
+                paused=self.intake_paused(),
                 expires=cfg["expires"],
                 sha256=cfg["sha256"],
                 now=self.now(),
@@ -372,6 +413,12 @@ class Applications:
         """Grant business membership only after receipt and a separate authenticated management connection."""
         with self.lock:
             now = self.now()
+            if self.intake_paused() and now >= self.next_repair:
+                try:
+                    self.init_package()
+                except (Problem, OSError, Retry, subprocess.TimeoutExpired):
+                    # Keep processing already delivered independent grants while intake recovers.
+                    self.next_repair = now + 10
             for path, req in list(self.records()):
                 key = req["id"]
                 state = req["state"]

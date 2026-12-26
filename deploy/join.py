@@ -65,18 +65,30 @@ def tls(info):
     return ctx
 
 
+def previous_application(info, home):
+    path = home / "pending.json"
+    if not path.is_file():
+        return None
+    old = read(path)
+    delivered = old.get("bundle")
+    expiry = delivered["grant"]["expiry_unix"] if delivered else old["created"] + PENDING_SECONDS
+    if expiry <= time.time():
+        return None
+    issuer = hashlib.sha256((info["ca"] + info["network"]).encode()).hexdigest()
+    if old["issuer"] != issuer:
+        raise RegistrationError("已有另一站点的未完成申请，请先核对原安装包。")
+    if delivered or old.get("intake") == hashlib.sha256(info["grant"].encode()).hexdigest():
+        return old
+    return None
+
+
 def application(info, home, label=None):
+    old = previous_application(info, home)
+    if old:
+        return old
     path = home / "pending.json"
     issuer = hashlib.sha256((info["ca"] + info["network"]).encode()).hexdigest()
     intake = hashlib.sha256(info["grant"].encode()).hexdigest()
-    if path.is_file():
-        old = read(path)
-        if old["issuer"] != issuer:
-            raise RegistrationError("已有另一站点的未完成申请，请先核对原安装包。")
-        if old.get("bundle") or (
-            old.get("intake") == intake and old["created"] + PENDING_SECONDS > time.time()
-        ):
-            return old
     name = re.sub(r"[^\w.\- ]", "-", label or socket.gethostname()).strip()[:48] or "device"
     req = dict(
         id=uuid.uuid4().hex,

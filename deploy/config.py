@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -27,6 +28,18 @@ class Problem(Exception):
     """Messages in this exception must never include private input values."""
 
 
+def replace_state(tmp, path):
+    """Keep the current file intact while a short-lived Windows file handle closes."""
+    for attempt in range(6):
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                raise
+            time.sleep(0.04 * 2**attempt)
+
+
 def write(path, content, mode=0o600):
     path = Path(path)
     if path.is_symlink():
@@ -45,7 +58,7 @@ def write(path, content, mode=0o600):
     try:
         if os.name != "nt":
             tmp.chmod(mode)
-        os.replace(tmp, path)
+        replace_state(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 

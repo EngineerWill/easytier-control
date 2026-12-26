@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import io
 import json
+import secrets
 import shutil
 import ssl
 import subprocess as sp
@@ -234,6 +235,47 @@ def run(L):
             and join.exchange(site, x, "poll")["state"] == "rejected",
             "rejected device obtains no credential",
         )
+        # Rotate this test site's native password, including the case where the browser
+        # has logged back in but the unattended service has not been updated yet.
+        replacement = secrets.token_urlsafe(24)
+        with server.net():
+            svc.api("PUT", "auth/password", {"new_password": svc.form(replacement)})
+        cookie = ""
+        verify(
+            request(
+                "/api/v1/auth/login",
+                dict(username="admin", password=svc.form(replacement)),
+                network["HTTPS_PORT"],
+            )[0]
+            == 200,
+            "admin login after password change",
+        )
+        bad_status, detail = request(
+            "/api/decision", dict(id=accepted["id"], code=accepted["code"], action="approve")
+        )
+        verify(
+            bad_status == 409
+            and b"sync-admin" in detail
+            and not (data / "devices" / accepted["name"]).exists(),
+            "no automatic issuance with stale controller password",
+        )
+        with server.net():
+            try:
+                authority.Web(data).sync_admin("incorrect-test-password")
+            except config.Problem:
+                pass
+            else:
+                raise AssertionError("invalid controller password accepted")
+            verify(
+                config.read(data / "secrets.json") == creds,
+                "rejected password preserves server data",
+            )
+            svc = authority.Web(data)
+            svc.sync_admin(replacement)
+            verify(
+                (data / "admin-login.txt").read_text().splitlines()[-1] == replacement,
+                "admin password synchronized",
+            )
         verify(
             decision(accepted, "approve") == 200 and decision(accepted, "approve") == 409,
             "approval once, no duplicate issue",

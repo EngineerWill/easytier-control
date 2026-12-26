@@ -352,6 +352,11 @@ def manage(args):
         show_status()
         return
     if action == "update":
+        if state["role"] == "server":
+            # Previous releases allowed custom ports now reserved for the private desk.
+            config.routing(dict(state["network"]))
+            if not (HOME / "app" / "admission.py").is_file():
+                host.check_ports(host.intake_ports())
         install(state["role"], None, args.offline, True)
         return
     if action == "uninstall":
@@ -371,9 +376,18 @@ def manage(args):
         return
     if state["role"] != "server" or WIN:
         raise Problem("请在 Ubuntu 服务器上管理设备。")
-    name = config.device_name(args.name or "")
     if not host.running():
         raise Problem("请先启动控制服务。")
+    if action == "sync-admin":
+        import getpass
+
+        if not sys.stdin.isatty():
+            raise Problem("请在服务器交互终端运行 sync-admin，密码不可通过命令行参数传入。")
+        password = getpass.getpass("输入已在 Web 控制台更改的 admin 密码（不回显） ")
+        authority.Web(data).sync_admin(password)
+        print("已验证控制台身份和本站业务网权限，服务端保存的账号信息已更新。")
+        return
+    name = config.device_name(args.name or "")
     if action == "issue":
         with authority.grant_lock(data):
             print(
@@ -427,6 +441,7 @@ def main():
             "restart",
             "status",
             "update",
+            "sync-admin",
             "issue",
             "approve",
             "withdraw",
@@ -524,6 +539,13 @@ def main():
             raise Problem("安装目录存在未完成的部署，请先检查。")
         if not WIN and firewall.current():
             raise Problem("同名防火墙表已存在，请检查。")
+        if signup:
+            prior = join.previous_application(signup["site"], HOME)
+            if prior and prior.get("bundle"):
+                # A previously authorized, unexpired device can finish installing even if
+                # the short-lived common installer has expired since delivery.
+                conf = join.validate_delivery(signup["site"], prior["bundle"])
+                print("检测到已领取的独立身份，继续本机安装，无需重复审批。")
         preflight(args.action, conf, False)
         install(args.action, conf, args.offline or offline, False, signup)
 

@@ -330,7 +330,12 @@ class Runtime:
                     if not (self.data / "devices" / name / "identity.json").is_file():
                         enroll(self.data, self.cli, name, k == "ADMIN_DEVICES")
             save(self.data / "initialized", {"ok": True})
-        self.apps.init_package()
+        try:
+            self.apps.init_package()
+        except (Problem, Retry, OSError, sp.TimeoutExpired):
+            if not self.apps.shared.exists() or not self.apps.change.exists():
+                raise
+            log("通用接入凭据尚未完成更换，新申请已暂停，服务将自动重试。")
 
     def peer(self, writer, kind):
         src = writer.get_extra_info("peername")[0]

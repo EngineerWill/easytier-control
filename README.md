@@ -109,6 +109,8 @@ py -3 -I -B .\release.py test
 
 ## 版本选择与回退
 
+如果在网页修改了控制台 `admin` 密码，请在云端执行 `sudo bash install.sh sync-admin` 同步服务端凭据。首次安装无需执行。
+
 系统服务更新请使用 `sudo bash install.sh update` 或 `.\install.ps1 update`。更新前保留程序和数据备份，候选版本启动失败时尝试恢复。手动使用仓库包时分别加 `--offline` 或 `-Offline`。参阅[维护与退出测试](docs/deploy.md)。
 
 以下 `release.py` 命令只操作仓库内运行目录，适合隔离验证。真正注册系统服务请使用前面的安装入口。

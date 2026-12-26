@@ -210,12 +210,21 @@ def route_conflicts(network):
                 raise Problem(f"拟用网段 {n} 与本机路由 {old} 重叠，先修改服务器模板再签发。")
 
 
+def intake_ports():
+    # The Linux server firewall reserves both transports on these ports.
+    return [
+        (port, kind, "")
+        for port in (JOIN_PORT, DESK_PORT)
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
+    ]
+
+
 def ports(role, network):
     server = role == "server"
     names = ["MGMT", "BIZ"] + (["WEB", "RAW"] if server else ["TUNNEL"])
     checks = [(LOOPBACK[k], socket.SOCK_STREAM, "127.0.0.1" if k != "RAW" else "") for k in names]
     if server:
-        checks += [(p, socket.SOCK_STREAM, "") for p in (JOIN_PORT, DESK_PORT)]
+        checks += intake_ports()
         checks += [
             (network[k], socket.SOCK_STREAM, "")
             for k in ("HTTPS_PORT", "CONFIG_PORT", "RENEW_PORT", "MGMT_PORT", "BUSINESS_PORT")
@@ -229,6 +238,10 @@ def ports(role, network):
         checks += [
             (network["CLIENT_PORT"], kind, "") for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
         ]
+    check_ports(checks)
+
+
+def check_ports(checks):
     for port, kind, addr in checks:
         try:
             with socket.socket(socket.AF_INET, kind) as sock:

@@ -5,6 +5,7 @@ import contextlib
 import json
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from unittest import TestCase
@@ -159,11 +160,37 @@ class IntakeTests(TestCase):
         self.assertEqual(first, join.application(info, self.root, "ignored"))
         second = join.application(dict(info, grant="rotated"), self.root, "second")
         self.assertNotEqual(first["request"]["token"], second["request"]["token"])
-        second["bundle"] = {"name": "signed"}
+        second["bundle"] = {"name": "signed", "grant": {"expiry_unix": int(time.time()) + 60}}
         config.save(self.root / "pending.json", second)
         self.assertEqual(second, join.application(info, self.root))
         with self.assertRaises(join.RegistrationError):
             join.application(dict(info, ca="other"), self.root)
+
+    def test_expired_application_does_not_block_retry_or_another_site(self):
+        info = dict(ca="ca", network="old", grant="intake")
+        first = join.application(info, self.root)
+        first["created"] = int(time.time()) - config.PENDING_SECONDS - 1
+        config.save(self.root / "pending.json", first)
+        second = join.application(dict(info, network="new"), self.root)
+        self.assertNotEqual(first["issuer"], second["issuer"])
+        second["bundle"] = {"grant": {"expiry_unix": int(time.time()) - 1}}
+        config.save(self.root / "pending.json", second)
+        third = join.application(dict(info, network="new"), self.root)
+        self.assertNotEqual(second["request"]["id"], third["request"]["id"])
+        self.assertNotIn("bundle", third)
+
+    def test_valid_claim_bypasses_expired_intake_without_opening_another_connection(self):
+        info = dict(ca="ca", network="site", grant="expired", expires=int(time.time()) - 1)
+        state = join.application(info, self.root)
+        state["bundle"] = {"name": "signed", "grant": {"expiry_unix": int(time.time()) + 3600}}
+        config.save(self.root / "pending.json", state)
+        with (
+            patch.object(join, "temporary_link") as link,
+            patch.object(join, "validate_delivery", return_value=state["bundle"]) as validate,
+        ):
+            self.assertEqual(join.acquire(info, self.root, self.root), state["bundle"])
+            validate.assert_called_once_with(info, state["bundle"])
+            link.assert_not_called()
 
     def test_rejection_does_not_restart_on_fallback(self):
         candidate = Mock(tag="v9.0.0")

@@ -248,6 +248,9 @@ class Web:
             "POST", "networks", dict(settings=settings, network_secret=self.secrets["biz_key"])
         )
         save(self.data / "business.json", dict(network_id=net["network_id"]))
+        self.write_admin_login(conf)
+
+    def write_admin_login(self, conf):
         write(
             self.data / "admin-login.txt",
             "https://"
@@ -258,6 +261,19 @@ class Web:
             + self.secrets["admin"]
             + "\n",
         )
+
+    def sync_admin(self, password):
+        """Verify a Web password changed by the operator before updating local service data."""
+        if not password or "\r" in password or "\n" in password:
+            raise Problem("请输入控制台 admin 账号当前使用的密码。")
+        self.secrets["admin"] = password
+        self.login()
+        nid = read(self.data / "business.json")["network_id"]
+        members = self.api("GET", f"networks/{nid}/members")
+        if not isinstance(members, dict) or not isinstance(members.get("members"), list):
+            raise Problem("无法验证本站业务网权限，未保存密码。")
+        save(self.data / "secrets.json", self.secrets)
+        self.write_admin_login(read(self.data / "settings.json")["network"])
 
     def approve(self, name, ip=None):
         name = device_name(name)

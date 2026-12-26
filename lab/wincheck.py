@@ -13,7 +13,8 @@ import time
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+lab = Path(__file__).resolve().parent
+sys.path[:0] = [str(lab), str(lab.parent / "deploy")]
 from renewal import (  # noqa: E402
     VALIDITY,
     WINDOW,

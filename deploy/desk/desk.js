@@ -14,7 +14,7 @@ native.pathname = "/";
 native.search = "";
 document.querySelectorAll(".web").forEach(e=>e.href=native.href);
 
-let data=[],pending=true,busy=false,dialogOpen=false;
+let data=[],pending=true,busy=false,dialogOpen=false,paused=false,actionError="";
 const pair = code => code.slice(0,4)+" "+code.slice(4);
 function msg(text="") {
     $("notice").textContent=text;
@@ -55,6 +55,7 @@ function render() {
         const actions=el("td");
         if(row.state==="pending") {
             const deny=el("button","拒绝","danger"), allow=el("button","批准入网","btn");
+            deny.disabled=allow.disabled=paused;
             deny.onclick=()=>decide(row,false);
             allow.onclick=()=>decide(row,true);
             const group=el("div",null,"actions");
@@ -74,7 +75,7 @@ async function api(path,value) {
     if(r.status===401) {
         $("login").hidden=false;
         $("workspace").hidden=true;
-        data=[];render();
+        actionError="";data=[];render();
         throw new Error("请登录网络控制台后返回本页。");
     }
     const obj=await r.json();
@@ -89,10 +90,12 @@ async function refresh() {
         $("workspace").hidden=false;
         $("login").hidden=true;
         $("sync").textContent="上次更新 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
-        $("expiry").textContent=obj.host+" · 初始凭据有效至 "+fmt(obj.expires,true);
+        $("expiry").textContent=obj.paused?"接入凭据正在恢复，暂时无法下载或申请。":obj.host+" · 初始凭据有效至 "+fmt(obj.expires,true);
         $("digest").textContent="SHA-256 "+obj.sha256;
-        $("download").hidden=obj.expires<=obj.now;
-        data=obj.rows;render();msg();
+        $("download").hidden=obj.paused||obj.expires<=obj.now;
+        paused=!!obj.paused;
+        $("rotateBtn").disabled=paused;
+        data=obj.rows;render();msg(actionError);
     } catch(e) {
         $("sync").textContent=$("login").hidden?"刷新失败":"等待登录";
         if($("login").hidden)msg(e.message);else msg();
@@ -113,9 +116,9 @@ function confirmAction(title,hint,code,action,danger=false) {
     });
 }
 async function post(path,body) {
-    busy=true;
+    busy=true;actionError="";
     try {await api(path,body);}
-    catch(e){busy=false;msg(e.message);return}
+    catch(e){busy=false;actionError=e.message;msg(actionError);return}
     busy=false;await refresh();
 }
 async function decide(row,approved) {
@@ -131,7 +134,7 @@ $("rotateBtn").onclick=async()=>{
 $("query").addEventListener("input",render);
 $("pending").onclick=()=>{pending=true;render()};
 $("all").onclick=()=>{pending=false;render()};
-$("refresh").onclick=refresh;
+$("refresh").onclick=()=>{actionError="";refresh()};
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
 setInterval(()=>{if(!document.hidden)refresh()},5000);
 refresh();

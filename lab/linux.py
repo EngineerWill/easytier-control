@@ -20,7 +20,7 @@ from pathlib import Path
 import tomllib
 
 lab = Path(__file__).resolve().parent
-sys.path.insert(0, str(lab))
+sys.path[:0] = [str(lab), str(lab.parent / "deploy")]
 from renewal import (  # noqa: E402
     VALIDITY,
     WINDOW,

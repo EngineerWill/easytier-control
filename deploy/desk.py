@@ -100,6 +100,14 @@ async def dispatch(apps, req, body, admin):
     if not isinstance(msg, dict):
         return 400, {}
     if path == "/api/decision":
+        if msg.get("action") == "approve":
+            # Detect a changed native Web password before issuing a permanent device grant.
+            try:
+                await asyncio.to_thread(Web(apps.data).login)
+            except Problem:
+                raise Problem(
+                    "服务端无法登录控制台。如已更改 admin 密码，请在服务器运行 sudo bash install.sh sync-admin 后重试。"
+                ) from None
         await asyncio.to_thread(
             apps.decide, msg.get("id"), msg.get("code"), msg.get("action"), admin
         )
