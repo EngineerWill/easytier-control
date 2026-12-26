@@ -1,0 +1,199 @@
+"""Use tiny archives and fake transports. No downloaded executable is run."""
+
+import contextlib
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import release as rel  # noqa: E402
+
+
+def fixture(tag):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for path in rel.Package("linux", tag, "").members:
+            archive.writestr(path, (tag + ":" + path).encode())
+    raw = stream.getvalue()
+    return rel.Package("linux", tag, hashlib.sha256(raw).hexdigest(), len(raw)), raw
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        base = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="et-versions-")))
+        self.fallback, old = fixture(rel.BASE)
+        self.candidate, self.body = fixture("v99.0.0")
+        self.path = base / "vendor" / "easytier" / rel.BASE / self.fallback.name
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(old)
+        self.pointer = base / "runtime" / "linux" / "current.json"
+        stack.enter_context(
+            patch.multiple(
+                rel,
+                ROOT=base,
+                CACHE=base / "cache",
+                RUNTIME=base / "runtime",
+                DIGEST={"linux": self.fallback.digest},
+            )
+        )
+        self.info = dict(
+            tag_name=self.candidate.tag,
+            draft=False,
+            prerelease=False,
+            assets=[
+                dict(
+                    name=self.candidate.name,
+                    size=len(self.body),
+                    digest="sha256:" + self.candidate.digest,
+                    browser_download_url=self.candidate.url,
+                )
+            ],
+        )
+        self.network = stack.enter_context(patch.object(rel, "request", side_effect=self.fetch))
+        self.health = stack.enter_context(patch.object(rel, "test_release"))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+    def fetch(self, url):
+        if url == self.candidate.url:
+            return io.BytesIO(self.body)
+        if url == rel.API or url.endswith("/releases/tags/" + self.candidate.tag):
+            return io.BytesIO(json.dumps(self.info).encode())
+        raise AssertionError("unexpected URL")
+
+    def do_install(self, offline=False):
+        return rel.select_and_run("linux", rel.install, offline=offline)
+
+    def selected(self):
+        return json.loads(self.pointer.read_text(encoding="utf-8"))["version"]
+
+    def test_latest_and_verified_cache(self):
+        target = self.do_install()
+        self.assertEqual(self.selected(), self.candidate.tag)
+        self.assertTrue((target / "easytier-core").exists())
+        self.assertEqual(self.do_install(), target)
+        self.assertEqual(self.network.call_count, 3)
+        self.assertEqual(rel.verify_current("linux"), target)
+        self.assertEqual(self.selected(), self.candidate.tag)
+
+    def test_offline_never_contacts_github(self):
+        self.do_install(True)
+        self.network.assert_not_called()
+        self.assertEqual(self.selected(), rel.BASE)
+
+    def test_download_timeout_uses_baseline(self):
+        self.network.side_effect = TimeoutError()
+        self.do_install()
+        self.assertEqual(self.selected(), rel.BASE)
+        self.assertEqual(self.health.call_count, 1)
+
+    def test_corrupt_download_never_runs(self):
+        self.body = b"x" * len(self.body)
+        self.do_install()
+        self.assertEqual(self.selected(), rel.BASE)
+        self.assertEqual(self.health.call_count, 1)
+        self.assertEqual(self.health.call_args.args[0].tag, rel.BASE)
+
+    def test_prerelease_or_bad_metadata(self):
+        for field, value in [
+            ("prerelease", True),
+            ("draft", True),
+            ("tag_name", "v0.0.1"),
+            ("tag_name", "v9.0.0-rc1"),
+            ("assets", []),
+        ]:
+            with self.subTest(field=field):
+                self.assertRaises(
+                    ValueError, rel.parse_release, "linux", {**self.info, field: value}
+                )
+        for key, value in [
+            ("size", rel.LIMIT + 1),
+            ("digest", None),
+            ("browser_download_url", "https://example.invalid/test"),
+        ]:
+            asset = {**self.info["assets"][0], key: value}
+            self.assertRaises(
+                ValueError, rel.parse_release, "linux", {**self.info, "assets": [asset]}
+            )
+
+    def test_runtime_failure_retries_exactly_once(self):
+        self.health.side_effect = [RuntimeError("simulated unhealthy client"), None]
+        self.do_install()
+        self.assertEqual(
+            [call.args[0].tag for call in self.health.call_args_list],
+            [self.candidate.tag, rel.BASE],
+        )
+        self.assertEqual(self.selected(), rel.BASE)
+
+    def test_install_failure_during_promotion(self):
+        original = rel.prepare
+
+        def install_file(pkg, archive):
+            if pkg.tag != rel.BASE:
+                raise OSError("simulated install failure")
+            return original(pkg, archive)
+
+        with patch.object(rel, "prepare", side_effect=install_file):
+            self.do_install()
+        self.assertEqual(self.selected(), rel.BASE)
+        self.assertEqual(self.health.call_count, 2)
+
+    def test_post_install_runtime_failure(self):
+        self.do_install()
+        self.health.side_effect = [RuntimeError("runtime failed"), None]
+        rel.verify_current("linux")
+        self.assertEqual(self.selected(), rel.BASE)
+
+    def test_corruption_after_install_preserves_previous_files(self):
+        old = self.do_install()
+        (old / "easytier-cli").write_bytes(b"broken")
+        chosen = rel.verify_current("linux")
+        self.assertEqual(self.selected(), rel.BASE)
+        self.assertNotEqual(old, chosen)
+        self.assertEqual((old / "easytier-cli").read_bytes(), b"broken")
+        (chosen / "easytier-core").write_bytes(b"broken")
+        repaired = rel.verify_current("linux")
+        self.assertNotEqual(chosen, repaired)
+        self.assertTrue(rel.matches_install(self.fallback, self.path.read_bytes(), repaired))
+
+    def test_bad_pointer_never_read_as_a_path(self):
+        self.do_install()
+        pointer = json.loads(self.pointer.read_text())
+        pointer["directory"] = "../elsewhere"
+        self.pointer.write_text(json.dumps(pointer), encoding="utf-8")
+        rel.verify_current("linux")
+        self.assertEqual(self.selected(), rel.BASE)
+
+    def test_invalid_offline_zip_stops_with_previous_selection_intact(self):
+        self.do_install()
+        pointer = self.pointer.read_bytes()
+        self.path.write_bytes(b"broken")
+        self.network.side_effect = OSError()
+        self.assertRaises(ValueError, self.do_install)
+        self.assertEqual(self.pointer.read_bytes(), pointer)
+
+    def test_both_failed_do_not_switch_selection(self):
+        self.do_install()
+        before = self.pointer.read_bytes()
+        self.health.side_effect = RuntimeError("unhealthy")
+        self.assertRaises(RuntimeError, self.do_install)
+        self.assertEqual(self.pointer.read_bytes(), before)
+        self.assertEqual(self.health.call_count, 3)
+
+    def test_user_cancellation_does_not_trigger_rollback(self):
+        self.health.side_effect = KeyboardInterrupt()
+        self.assertRaises(KeyboardInterrupt, self.do_install)
+        self.assertEqual(self.health.call_count, 1)
+        self.assertFalse(self.pointer.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

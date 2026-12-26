@@ -13,14 +13,25 @@ import time
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from renewal import (  # noqa: E402
+    VALIDITY,
+    WINDOW,
+    Agent,
+    Authority,
+    Record,
+    Retry,
+    issue,
+)
+
 if sys.platform != "win32" or len(sys.argv) != 2:
     raise SystemExit("Use Windows Python with the path to the Windows x86_64 release zip.")
 p = Path(sys.argv[1]).resolve()
-if (
-    hashlib.sha256(p.read_bytes()).hexdigest()
-    != "db80fa6721df18cd2a11df9a9ee5061fc39d6ce2ffca005f213eb2b5d9c8bc95"
-):
-    raise SystemExit("Expected the official EasyTier 2.7.2 Windows x86_64 archive.")
+expected = "db80fa6721df18cd2a11df9a9ee5061fc39d6ce2ffca005f213eb2b5d9c8bc95"
+if p.name != "easytier-windows-x86_64-v2.7.2.zip":
+    expected = os.environ.pop("ET_LAB_VERIFIED_SHA256", expected)
+if hashlib.sha256(p.read_bytes()).hexdigest() != expected:
+    raise SystemExit("EasyTier Windows archive digest mismatch.")
 
 
 def verify(r, msg):
@@ -130,7 +141,9 @@ def test(root):
         )
 
     def stop(i):
-        child = ps.pop(i)
+        child = ps.pop(i, None)
+        if child is None:
+            return
         if child.poll() is None:
             child.kill()
         child.wait(timeout=5)
@@ -157,19 +170,15 @@ def test(root):
     try:
         node(0, dict(ET_NETWORK_SECRET=secrets.token_hex(24)))
         wait(lambda: bool(et(0, "peer")), "Windows temporary management core")
-        grant = et(
-            0,
-            "credential",
-            "generate",
-            "--ttl",
-            "3600",
-            "--reusable",
-            "false",
-            "--credential-id",
-            "windows-test",
-        )
-        verify(isinstance(grant, dict) and "credential_secret" in grant, "credential generated")
-        ckey = grant["credential_secret"]
+
+        def credentials(*args):
+            result = et(0, "credential", *args)
+            if result is None:
+                raise Retry("CLI not ready")
+            return result
+
+        grant = issue(credentials, "windows-test", "ordinary", WINDOW)
+        ckey = grant.credential_secret
         node(1, dict(ET_CREDENTIAL=ckey))
         wait(lambda: len(et(1, "peer") or []) == 2, "one device credential accepted")
         key = secrets.token_hex(24)
@@ -184,8 +193,55 @@ def test(root):
         node(1, dict(ET_CREDENTIAL=ckey))
         wait(lambda: len(et(1, "peer") or []) == 2, "same device credential accepted after restart")
         verify(len(et(3, "peer") or []) == 2, "business network remains available")
+        # Only the certificate transport is simulated on Windows. CLI, reconnects and keys are real.
+        pin = secrets.token_hex(32)
+        record = Record(pin, None, "ordinary", grant.credential_id)
+        authority = Authority(credentials, root / "registry.json", record)
+        wait(
+            lambda: authority.connected(grant.credential_id),
+            "management server verifies live grant",
+        )
+
+        def request(action, key):
+            return authority.request(pin, None, action, key)
+
+        injected_failure = True
+
+        def reconnect(new):
+            nonlocal injected_failure
+            stop(1)
+            if injected_failure:
+                injected_failure = False
+                raise Retry("test interrupted switch")
+            node(1, dict(ET_CREDENTIAL=new.credential_secret))
+            wait(
+                lambda: len(et(1, "peer") or []) == 2 and authority.connected(new.credential_id),
+                "confirmed management peer",
+            )
+
+        agent = Agent(root / "client.json", request, reconnect, grant)
+        verify(
+            agent.tick() == "retry"
+            and agent.current == grant
+            and authority.connected(grant.credential_id),
+            "old grant usable after failed switch",
+        )
+        verify(
+            agent.tick() == "waiting" and len(authority.live()) == 1,
+            "retry backed off and unused replacement revoked",
+        )
+        retry_at = agent.state["next"]
+        agent = Agent(root / "client.json", request, reconnect, clock=lambda: retry_at)
+        verify(agent.tick() == "renewed", "automatic retry after reloading the client state")
+        verify(
+            grant.credential_id not in authority.live()
+            and 0 <= int(time.time()) + VALIDITY - agent.current.expiry_unix < 90,
+            "365 day grant replaced old ID",
+        )
+        verify(len(et(3, "peer") or []) == 2, "business network unchanged by management renewal")
+        ckey = agent.current.credential_secret
         stop(1)
-        result = et(0, "credential", "revoke", grant["credential_id"])
+        result = et(0, "credential", "revoke", agent.current.credential_id)
         verify(
             bool(result) and result.get("success") is True, "individual management grant revoked"
         )
@@ -194,18 +250,8 @@ def test(root):
         time.sleep(5)
         verify(len(et(1, "peer") or []) == 1, "revoked grant cannot reconnect")
         stop(1)
-        replacement = et(
-            0,
-            "credential",
-            "generate",
-            "--ttl",
-            "3600",
-            "--reusable",
-            "false",
-            "--credential-id",
-            "new-lab-device",
-        )
-        node(1, dict(ET_CREDENTIAL=replacement["credential_secret"]))
+        replacement = issue(credentials, "new-lab-device", "ordinary")
+        node(1, dict(ET_CREDENTIAL=replacement.credential_secret))
         wait(lambda: len(et(1, "peer") or []) == 2, "replacement credential accepted")
         verify(
             len(et(3, "peer") or []) == 2,

@@ -4,6 +4,6 @@
 
 - [Linux x86_64 发行包](https://github.com/EasyTier/EasyTier/releases/download/v2.7.2/easytier-linux-x86_64-v2.7.2.zip)
 - [Windows x86_64 发行包](https://github.com/EasyTier/EasyTier/releases/download/v2.7.2/easytier-windows-x86_64-v2.7.2.zip)
-- [上游源码及许可说明](https://github.com/EasyTier/EasyTier/tree/v2.7.2)
+- [上游源码](https://github.com/EasyTier/EasyTier/tree/v2.7.2) · [对应版本源代码包](https://github.com/EasyTier/EasyTier/archive/refs/tags/v2.7.2.tar.gz) · [上游许可证 LGPL v3](LICENSE)
 
 此目录不作为下载缓存。自动更新不得覆盖这里的任何文件。变更基线必须另行完成兼容性验证、更新摘要及代码评审。

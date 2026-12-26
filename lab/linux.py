@@ -20,6 +20,17 @@ from pathlib import Path
 import tomllib
 
 lab = Path(__file__).resolve().parent
+sys.path.insert(0, str(lab))
+from renewal import (  # noqa: E402
+    VALIDITY,
+    WINDOW,
+    Agent,
+    Authority,
+    Record,
+    Refused,
+    Retry,
+    issue,
+)
 
 
 def initialize():
@@ -39,11 +50,11 @@ def initialize():
     ):
         raise SystemExit("Isolation check failed. The test requires an empty network namespace.")
     pkg = Path(sys.argv[1]).resolve()
-    if (
-        hashlib.sha256(pkg.read_bytes()).hexdigest()
-        != "5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f"
-    ):
-        raise SystemExit("Expected the official EasyTier 2.7.2 Linux x86_64 zip archive.")
+    expected = "5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f"
+    if pkg.name != "easytier-linux-x86_64-v2.7.2.zip":
+        expected = os.environ.pop("ET_LAB_VERIFIED_SHA256", expected)
+    if hashlib.sha256(pkg.read_bytes()).hexdigest() != expected:
+        raise SystemExit("EasyTier Linux archive digest mismatch.")
     os.umask(0o077)
     return pkg
 
@@ -321,21 +332,11 @@ class Node:
         self.start("mgmt", cmd, e)
         wait(lambda: self.has(self.mgmt), 8, "management TUN " + self.tag)
 
-    def grant(self, tag, group):
-        result = self.et(
-            15888,
-            "credential",
-            "generate",
-            "--ttl",
-            "7200",
-            "--credential-id",
-            tag,
-            "--groups",
-            group,
-            "--reusable",
-            "false",
-        )
-        return result["credential_secret"]
+    def credentials(self, *args):
+        return self.et(15888, "credential", *args)
+
+    def grant(self, tag, group, ttl=VALIDITY):
+        return issue(self.credentials, tag, group, ttl)
 
     def business_up(self):
         store = self.dir / "cache"
@@ -362,8 +363,7 @@ class Node:
         )
 
 
-def admin_proxy(s):
-    files = s.dir / "gate"
+def mint_certificates(files, names):
     files.mkdir(exist_ok=True)
 
     def sslcmd(*args):
@@ -386,7 +386,7 @@ def admin_proxy(s):
         "-out",
         "ca.crt",
     )
-    for n in ["site", "admin1", "admin2"]:
+    for n in ["site", *names]:
         sslcmd(
             "req",
             "-new",
@@ -424,6 +424,11 @@ def admin_proxy(s):
             "-out",
             n + ".crt",
         )
+    return files
+
+
+def admin_proxy(s):
+    files = mint_certificates(s.dir / "gate", ("admin1", "admin2"))
     s.start("gate", ["python3", "-B", str(lab / "gate.py")])
     wait(lambda: s.tcp(s.mgmt, 443), 5, "TLS front end")
     return files
@@ -460,10 +465,10 @@ def server_policy(s):
     type filter hook input priority 0; policy accept;
     iifname "lo" accept
     iifname "mgmt0" ip daddr 10.100.0.1 ip saddr { 10.100.0.2,10.100.0.3 } tcp dport 443 accept
-    iifname "mgmt0" ip daddr 10.100.0.1 ip saddr 10.100.0.0/24 tcp dport 22020 accept
+    iifname "mgmt0" ip daddr 10.100.0.1 ip saddr 10.100.0.0/24 tcp dport { 22020,9443 } accept
     iifname "mgmt0" ip daddr 10.100.0.1 icmp type echo-request accept
-    tcp dport { 443,11211,22020 } reject
-    udp dport { 443,11211,22020 } drop
+    tcp dport { 443,11211,22020,9443 } reject
+    udp dport { 443,11211,22020,9443 } drop
     iifname "mgmt0" drop
   }
 }""",
@@ -568,6 +573,95 @@ def peer_link(c, target):
     return "unknown"
 
 
+def rotate_management(s, device, other):
+    """Issue through a dedicated mTLS connection in the management namespace only."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    files = mint_certificates(s.dir / "renewal", ("device", "unrelated"))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(files / "site.crt", files / "site.key")
+    tls.load_verify_locations(files / "ca.crt")
+    tls.verify_mode = ssl.CERT_REQUIRED
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert((files / "device.crt").read_text())).hexdigest()
+    enrolled_record = Record(pin, device.mgmt, "ordinary", device.grant.credential_id)
+    authority = Authority(s.credentials, s.dir / "device-record.json", enrolled_record)
+    wait(lambda: authority.connected(enrolled_record.active), 15, "verified grant peer")
+
+    def serve(listener):
+        raw, addr = listener.accept()
+        with raw:
+            raw.settimeout(10)
+            with tls.wrap_socket(raw, server_side=True) as link:
+                identity = hashlib.sha256(link.getpeercert(binary_form=True)).hexdigest()
+                with link.makefile("rb") as src:
+                    req = json.loads(src.readline(2048))
+                    try:
+                        reply = authority.request(identity, addr[0], req["action"], req["claimed"])
+                    except Refused:
+                        reply = {"state": "denied"}
+                    except Retry:
+                        reply = {"state": "retry"}
+                    link.sendall(json.dumps(reply).encode() + b"\n")
+
+    def send(action, claimed, cert="device"):
+        with s.net(), socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.settimeout(12)
+            listener.bind((s.mgmt, 9443))
+            listener.listen()
+            worker = pool.submit(serve, listener)
+            with device.net(), socket.create_connection((s.mgmt, 9443), timeout=10) as sock:
+                with client_context(files, cert).wrap_socket(sock, server_hostname=s.mgmt) as link:
+                    link.sendall(json.dumps(dict(action=action, claimed=claimed)).encode() + b"\n")
+                    with link.makefile("rb") as src:
+                        reply = json.loads(src.readline(8192))
+            worker.result()
+        if reply["state"] == "denied":
+            raise Refused("unregistered renewal identity")
+        if reply["state"] == "retry":
+            raise Retry("not confirmed")
+        return reply
+
+    def activate(grant):
+        device.stop("mgmt")
+        device.mgmt_up(grant.credential_secret)
+        wait(
+            lambda: authority.connected(grant.credential_id) and device.ping(s.mgmt),
+            18,
+            "replacement authenticated",
+        )
+
+    old = device.grant
+    try:
+        send("check", old.credential_id, "unrelated")
+    except Refused:
+        verify(not authority.record.pending, "another device certificate cannot renew this grant")
+    else:
+        raise AssertionError("unexpected renewal authorization")
+    agent = Agent(device.dir / "mgmt-lease.json", send, activate, old)
+    for attempt in range(5):
+        state = agent.tick()
+        if state != "retry":
+            break
+        # Exercise a retry without sleeping for the full backoff interval.
+        agent.clock = lambda: agent.state["next"]
+    verify(state == "renewed", "management grant rotated through mTLS with Web offline")
+    device.grant = agent.current
+    device.grant_secret = agent.current.credential_secret
+    live = authority.live()
+    verify(
+        old.credential_id not in live
+        and device.grant.credential_id in live
+        and 0 <= int(time.time()) + VALIDITY - device.grant.expiry_unix < 120,
+        "old grant removed after confirmation and replacement valid for 365 days",
+    )
+    verify(
+        device.ping(other.biz) and device.has(device.biz),
+        "business address and connectivity remain after management renewal",
+    )
+    verify(agent.tick() in ("waiting", "not-due"), "healthy grant not reissued prematurely")
+
+
 def scenario(L):
     s = L.node("cloud", 1)
     clients = [L.node("admin1", 2), L.node("admin2", 3), L.node("user", 4)]
@@ -580,13 +674,22 @@ def scenario(L):
     relay(s)
     for c in clients:
         client_policy(c)
-        c.grant_secret = s.grant(c.tag, "admins" if c is not u else "ordinary")
+        # An already-near-expiry device exercises the real renewal window without changing clocks.
+        c.grant = s.grant(
+            c.tag, "admins" if c is not u else "ordinary", WINDOW if c is u else VALIDITY
+        )
+        lifetime = WINDOW if c is u else VALIDITY
+        verify(
+            0 <= int(time.time()) + lifetime - c.grant.expiry_unix < 10,
+            f"{c.tag} initial TTL verified at issuance ({lifetime // 86400} days)",
+        )
+        c.grant_secret = c.grant.credential_secret
         c.mgmt_up(c.grant_secret)
     verify(len({c.grant_secret for c in clients}) == 3, "three distinct management credentials")
     wait(lambda: all(c.ping(s.mgmt) for c in clients), 22, "all management tunnels")
     verify(all(c.tcp(s.mgmt, 22020) for c in clients), "devices reach configuration listener")
     verify(
-        not any(u.tcp(s.addr, p) for p in (443, 11211, 22020)),
+        not any(u.tcp(s.addr, p) for p in (443, 11211, 22020, 9443)),
         "no direct access from simulated public network",
     )
     verify(
@@ -667,6 +770,7 @@ def scenario(L):
         not a.tcp(s.mgmt, 22020) and a.ping(b.biz) and b.ping(u.biz),
         "existing traffic during control outage",
     )
+    rotate_management(s, u, b)
     s.stop("relay")
     time.sleep(3)
     verify(
@@ -733,7 +837,7 @@ def scenario(L):
     # Removing a business membership and revoking the bootstrap credential are independent.
     u.stop("biz")
     u.stop("mgmt")
-    result = s.et(15888, "credential", "revoke", u.tag)
+    result = s.et(15888, "credential", "revoke", u.grant.credential_id)
     verify(result.get("success") is True, "management grant revoked independently")
     u.mgmt_up(u.grant_secret)
     time.sleep(5)
@@ -742,7 +846,7 @@ def scenario(L):
         a.ping(b.biz) and https_get(b, certs, b.tag), "other grants and business traffic unaffected"
     )
     u.stop("mgmt")
-    u.grant_secret = s.grant("user-replacement", "ordinary")
+    u.grant_secret = s.grant("user-replacement", "ordinary").credential_secret
     u.mgmt_up(u.grant_secret)
     wait(lambda: u.tcp(s.mgmt, 22020), 25, "reissued management credential")
     u.business_up()
