@@ -8,7 +8,7 @@ import subprocess as sp
 import time
 from pathlib import Path
 
-from config import LOOPBACK, VERSION, Problem, write
+from config import DESK_PORT, JOIN_PORT, LOOPBACK, VERSION, Problem, write
 
 WIN = os.name == "nt"
 SERVICE = "EasyTierControl" if WIN else "easytier-control.service"
@@ -215,6 +215,7 @@ def ports(role, network):
     names = ["MGMT", "BIZ"] + (["WEB", "RAW"] if server else ["TUNNEL"])
     checks = [(LOOPBACK[k], socket.SOCK_STREAM, "127.0.0.1" if k != "RAW" else "") for k in names]
     if server:
+        checks += [(p, socket.SOCK_STREAM, "") for p in (JOIN_PORT, DESK_PORT)]
         checks += [
             (network[k], socket.SOCK_STREAM, "")
             for k in ("HTTPS_PORT", "CONFIG_PORT", "RENEW_PORT", "MGMT_PORT", "BUSINESS_PORT")

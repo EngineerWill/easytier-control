@@ -1,8 +1,9 @@
 # Ubuntu x86_64。复制为 server.conf，必填 PUBLIC_HOST。只填公网 IPv4 或域名。
 PUBLIC_HOST=
-# 设备名使用英文、数字和短横线，多个用英文逗号分隔。首次安装自动签发独立文件。
+# 首台管理员使用专属文件，多个管理员用英文逗号分隔。普通设备使用后台生成的通用包。
 ADMIN_DEVICES=admin-pc
-DEVICES=office-pc,linux-01
+# 仅需兼容旧版逐台发文件时填写。走在线审批时保持为空。
+DEVICES=
 # 与已有业务网、云内网和各站点路由错开。管理网第一地址留给服务器。
 MGMT_CIDR=10.240.61.0/24
 BUSINESS_CIDR=10.240.62.0/24

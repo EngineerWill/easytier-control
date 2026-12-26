@@ -36,7 +36,6 @@ def create(labenv):
         (project / "server.conf.example")
         .read_text()
         .replace("PUBLIC_HOST=\n", "PUBLIC_HOST=" + s.addr + "\n")
-        .replace("office-pc,linux-01", "")
     )
     config.write(s.dir / "server.conf", cfg)
     v = config.server(s.dir / "server.conf")

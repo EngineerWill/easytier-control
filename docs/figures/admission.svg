@@ -1,19 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 447" width="1120" height="447" role="img" aria-labelledby="name detail">
-<title id="name">设备登记与业务审批</title><desc id="detail">登记设备不会自动开通业务权限</desc>
+<title id="name">普通设备申请与审批</title><desc id="detail">共用安装包，逐台核准。管理网页和申请服务都只在管理网内开放</desc>
 <rect width="1120" height="447" rx="18" fill="#fff" stroke="#d3dfeb" stroke-width="2"/>
 <g font-family="'Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','PingFang SC','WenQuanYi Micro Hei',sans-serif">
 <text x="36" y="49" font-size="25" text-anchor="start" fill="#1553a0" font-weight="700">02</text>
-<text x="95" y="49" font-size="28" text-anchor="start" fill="#142b43" font-weight="700">设备登记与业务审批</text>
-<text x="1081" y="47" font-size="19" text-anchor="end" fill="#445b73" font-weight="400">登记设备不会自动开通业务权限</text>
+<text x="95" y="49" font-size="28" text-anchor="start" fill="#142b43" font-weight="700">普通设备申请与审批</text>
+<text x="1081" y="47" font-size="19" text-anchor="end" fill="#445b73" font-weight="400">共用安装包，逐台核准。管理网页和申请服务都只在管理网内开放</text>
 <path d="M36 74H1084" stroke="#d8e2ed" stroke-width="2"/>
 <rect x="36" y="117" width="252" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
-<text x="162.0" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">发放独立凭据</text>
-<text x="162.0" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">每台设备一份</text>
+<text x="162.0" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">运行通用包</text>
+<text x="162.0" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">共用受限接入凭据</text>
 <rect x="374" y="117" width="255" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
-<text x="501.5" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">进入管理网</text>
-<text x="501.5" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">登记设备身份</text>
+<text x="501.5" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">临时连接管理网</text>
+<text x="501.5" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">提交申请并显示核对码</text>
 <path d="M862 98.0 L1005.0 167 L862 236.0 L719.0 167 Z" fill="#eef5ff" stroke="#81aade" stroke-width="2"/>
-<text x="862" y="163" font-size="21" text-anchor="middle" fill="#1553a0" font-weight="700">管理员</text>
+<text x="862" y="163" font-size="21" text-anchor="middle" fill="#1553a0" font-weight="700">核对设备后</text>
 <text x="862" y="189" font-size="19" text-anchor="middle" fill="#1553a0" font-weight="400">批准入网？</text>
 <path d="M293 167 H368" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
 <path d="M368 167 L354 160 L354 174 Z" fill="#435f79"/>
@@ -24,16 +24,16 @@
 <text x="676" y="244" font-size="18" text-anchor="middle" fill="#006957" font-weight="700">批准</text>
 <path d="M862 240 V299" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
 <path d="M862 299 L869 285 L855 285 Z" fill="#435f79"/>
-<text x="878" y="281" font-size="18" text-anchor="start" fill="#92420a" font-weight="700">待审或拒绝</text>
+<text x="878" y="281" font-size="18" text-anchor="start" fill="#92420a" font-weight="700">拒绝或超时</text>
 <rect x="36" y="305" width="252" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
-<text x="162.0" y="350.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">加入业务网</text>
-<text x="162.0" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">获批设备之间可互访</text>
+<text x="162.0" y="350.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">自动加入业务网</text>
+<text x="162.0" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">分配 IP · 优先 P2P</text>
 <rect x="374" y="305" width="255" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
-<text x="501.5" y="350.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">下发配置</text>
-<text x="501.5" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">保留自动 IP 或手动指定</text>
+<text x="501.5" y="350.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">切换为独立身份</text>
+<text x="501.5" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">确认上线后下发配置</text>
 <rect x="736" y="305" width="252" height="100" fill="#fff4e4" stroke="#efbb77" stroke-width="2" rx="13"/>
-<text x="862.0" y="350.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">保留管理连接</text>
-<text x="862.0" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">无业务网访问权</text>
+<text x="862.0" y="350.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">结束本次申请</text>
+<text x="862.0" y="381.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">不签发独立凭据</text>
 <path d="M369 355 H294" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
 <path d="M294 355 L308 362 L308 348 Z" fill="#435f79"/>
 </g></svg>

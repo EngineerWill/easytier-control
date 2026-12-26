@@ -1,0 +1,430 @@
+"""Server side of the private-network onboarding protocol. No public listener."""
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+from collections import deque
+from pathlib import Path
+
+from authority import Web, enroll, grant_lock
+from config import (
+    DESK_PORT,
+    JOIN_PORT,
+    PENDING_SECONDS,
+    PORT_KEYS,
+    SHARED_DAYS,
+    Problem,
+    pool,
+    read,
+    save,
+    write,
+)
+from renewal import Authority, Refused, Retry
+
+
+def management_acl(path, network):
+    """The hub admits groups authenticated by EasyTier, never a role from client JSON."""
+    rules = [
+        ("apply", "pending", [JOIN_PORT]),
+        (
+            "manage",
+            "admins",
+            [network["HTTPS_PORT"], DESK_PORT, network["CONFIG_PORT"], network["RENEW_PORT"]],
+        ),
+        ("ordinary", "ordinary", [network["CONFIG_PORT"], network["RENEW_PORT"]]),
+        ("probe-admin", "admins", []),
+        ("probe-node", "ordinary", []),
+    ]
+    lines = [
+        "[[acl.acl_v1.chains]]",
+        'name = "device-admission"',
+        "chain_type = 1",
+        "enabled = true",
+        "default_action = 2",
+    ]
+    for label, group, ports in rules:
+        lines.extend(
+            [
+                "[[acl.acl_v1.chains.rules]]",
+                f'name = "{label}"',
+                "enabled = true",
+                "priority = 500",
+                "action = 1",
+                f"protocol = {1 if ports else 3}",
+                f'source_groups = ["{group}"]',
+                "ports = " + json.dumps(list(map(str, ports))),
+            ]
+        )
+    write(path, "\n".join(lines) + "\n")
+
+
+def registration_tls(data):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(data / "pki" / "gateway.crt", data / "pki" / "gateway.key")
+    return ctx
+
+
+def validate_request(body):
+    if not isinstance(body, dict) or set(body) != {"id", "token", "label", "platform", "action"}:
+        raise Problem("请求字段无效")
+    if not all(isinstance(v, str) for v in body.values()):
+        raise Problem("参数类型无效")
+    if not re.fullmatch("[0-9a-f]{32}", body["id"]) or not re.fullmatch(
+        "[0-9a-f]{64}", body["token"]
+    ):
+        raise Problem("申请标识无效")
+    if (
+        body["platform"] not in ("Windows", "Linux")
+        or body["action"] not in ("apply", "poll", "ack")
+        or not re.fullmatch(r"[\w .\-]{1,48}", body["label"])
+        or not body["label"].strip()
+    ):
+        raise Problem("申请信息无效")
+
+
+class Applications:
+    """Single process, durable per-request state. Only authorized ordinary identities can be issued."""
+
+    def __init__(self, home, data, network, cli, clock=time.time):
+        self.home = Path(home)
+        self.data = Path(data)
+        self.network = network
+        self.cli = cli
+        self.clock = clock
+        self.folder = self.data / "applications"
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+        self.shared = self.data / "bootstrap.json"
+        self.archive = self.home / "downloads" / "EasyTier-Join.zip"
+        self.lock = threading.RLock()
+        self.limit = {}
+        self.recent = deque()
+        self.retry_at = {}
+
+    def now(self):
+        return int(self.clock())
+
+    def download(self):
+        with self.lock:
+            if read(self.shared)["expires"] <= self.now():
+                raise Problem("通用接入凭据已过期，请先更换接入凭据。")
+            return self.archive.open("rb")
+
+    def init_package(self, force=False):
+        """Build from a fixed allow-list bundle without any administrator enrollment or server files."""
+        with self.lock, grant_lock(self.data):
+            prev = read(self.shared) if self.shared.exists() else None
+            mgmt = read(self.data / "secrets.json")["mgmt_name"]
+            live = {c["credential_id"] for c in self.cli("list").get("credentials", [])}
+            create = (
+                force or not prev or prev["expires"] <= self.now() or prev["grant_id"] not in live
+            )
+            if create:
+                grant_id = "intake-" + uuid.uuid4().hex
+                grant = self.cli(
+                    "generate",
+                    "--ttl",
+                    str(SHARED_DAYS * 86400),
+                    "--credential-id",
+                    grant_id,
+                    "--groups",
+                    "pending",
+                    "--reusable",
+                    "true",
+                )
+                value = {
+                    "grant_id": grant_id,
+                    "expires": int(grant["expiry_unix"]),
+                    "secret": grant["credential_secret"],
+                }
+            else:
+                value = prev.copy()
+            # The common profile conveys only the limited, expiring registration capability.
+            profile = {
+                "format": "et-join-1",
+                "settings": {
+                    k: self.network[k]
+                    for k in (*PORT_KEYS, "PUBLIC_HOST", "MGMT_CIDR", "BUSINESS_CIDR")
+                },
+                "network": mgmt,
+                "ca": (self.data / "pki" / "ca.crt").read_text(),
+                "offline": self.network["OFFLINE"],
+                "grant": value["secret"],
+                "expires": value["expires"],
+            }
+            base = self.home / "app" / "join-base.zip"
+            self.archive.parent.mkdir(mode=0o700, exist_ok=True)
+            build = hashlib.sha256()
+            with base.open("rb") as src:
+                while block := src.read(1048576):
+                    build.update(block)
+            text = json.dumps(profile, sort_keys=True)
+            build.update(text.encode())
+            if (
+                not create
+                and value.get("build") == build.hexdigest()
+                and self.archive.exists()
+                and value.get("sha256") == hashlib.sha256(self.archive.read_bytes()).hexdigest()
+            ):
+                return
+            try:
+                with tempfile.TemporaryDirectory(dir=self.archive.parent) as tmp:
+                    dest = Path(tmp) / self.archive.name
+                    shutil.copyfile(base, dest)
+                    with zipfile.ZipFile(dest, "a") as z:
+                        z.writestr("easytier-control/join.json", text + "\n")
+                    value.update(
+                        build=build.hexdigest(),
+                        sha256=hashlib.sha256(dest.read_bytes()).hexdigest(),
+                    )
+                    os.replace(dest, self.archive)
+                    save(self.shared, value)
+            except BaseException:
+                if create:
+                    self.cli("revoke", value["grant_id"])
+                raise
+            if create and prev and prev["grant_id"] in live:
+                if not self.cli("revoke", prev["grant_id"]).get("success"):
+                    raise Problem("旧接入凭据吊销未确认，请检查管理核心")
+            if create and prev:
+                for path, req in self.records():
+                    if req["state"] in ("pending", "approved"):
+                        req.update(state="expired", updated=self.now())
+                        save(path, req)
+
+    def records(self):
+        for path in self.folder.glob("*.json"):
+            if re.fullmatch("[a-f0-9]{32}", path.stem):
+                yield path, read(path)
+
+    def path(self, rid):
+        if not isinstance(rid, str) or not re.fullmatch("[0-9a-f]{32}", rid):
+            raise Problem("无效的申请编号")
+        return self.folder / (rid + ".json")
+
+    def from_bootstrap(self, src):
+        addr = ipaddress.IPv4Address(src)
+        net, first = pool(self.network)
+        if not net[first] <= addr < net[-1]:
+            return False
+        cfg = read(self.shared)
+        if cfg["expires"] <= self.now():
+            return False
+        groups = self.cli("peers").get("credentials", [])
+        sources = [
+            p.get("ipv4")
+            for g in groups
+            if g["credential_id"] == cfg["grant_id"]
+            for p in g.get("peers", [])
+        ]
+        return sources.count(src) == 1
+
+    def throttle(self, src):
+        now = self.now()
+        self.limit = {
+            addr: bucket for addr, bucket in self.limit.items() if bucket and now - bucket[-1] < 60
+        }
+        individual = self.limit.setdefault(src, deque())
+        for bucket in [individual, self.recent]:
+            while bucket and now - bucket[0] >= 60:
+                bucket.popleft()
+        if len(individual) >= 30 or len(self.recent) >= 1800:
+            return False
+        individual.append(now)
+        self.recent.append(now)
+        return True
+
+    def request(self, src, body):
+        validate_request(body)
+        with self.lock:
+            if not self.throttle(src):
+                return {"state": "busy"}
+            now = self.now()
+            rid = body["id"]
+            path = self.path(rid)
+            digest = hashlib.sha256(body["token"].encode()).hexdigest()
+            if not path.exists():
+                if body["action"] != "apply":
+                    return {"state": "expired"}
+                if not self.from_bootstrap(src):
+                    return {"state": "retry"}
+                active = [
+                    q
+                    for _, q in self.records()
+                    if q["state"] in ("pending", "approved", "offered") and q["expires"] > now
+                ]
+                if len(active) >= 128 or sum(q["src"] == src for q in active) >= 3:
+                    return {"state": "busy"}
+                suffix = secrets.token_hex(4)
+                stem = re.sub("[^a-z0-9]+", "-", body["label"].lower()).strip("-")[:18]
+                if not stem or not stem[0].isalpha():
+                    stem = "device"
+                record = dict(
+                    id=rid,
+                    digest=digest,
+                    name=stem + "-" + suffix,
+                    code=secrets.token_hex(4).upper(),
+                    label=body["label"],
+                    platform=body["platform"],
+                    src=src,
+                    created=now,
+                    updated=now,
+                    expires=min(now + PENDING_SECONDS, read(self.shared)["expires"]),
+                    state="pending",
+                )
+                save(path, record)
+            req = read(path)
+            if (
+                not secrets.compare_digest(digest, req["digest"])
+                or req["platform"] != body["platform"]
+                or req["label"] != body["label"]
+            ):
+                raise Problem("无法核对申请")
+            state = req["state"]
+            if state in ("rejected", "expired", "received", "active", "review"):
+                return {"state": state}
+            if req["expires"] <= now:
+                return {"state": "expired"}
+            if state == "pending":
+                return {
+                    "state": "pending",
+                    "code": req["code"],
+                    "expires": req["expires"],
+                    "name": req["name"],
+                }
+            if not self.from_bootstrap(src):
+                return {"state": "retry"}
+            if state == "approved":
+                if body["action"] == "ack":
+                    raise Problem("尚未领取")
+                with grant_lock(self.data):
+                    bundle = enroll(self.data, self.cli, req["name"], automatic=True)
+                req.update(state="offered", bundle=bundle, updated=now)
+                save(path, req)
+            if body["action"] == "ack":
+                req.pop("bundle", None)
+                req.update(state="received", updated=now)
+                save(path, req)
+                return {"state": "received"}
+            return {"state": "offered", "bundle": req["bundle"]}
+
+    def decide(self, rid, code, action, admin):
+        with self.lock:
+            path = self.path(rid)
+            if not path.exists():
+                raise Problem("申请不存在")
+            req = read(path)
+            if req["state"] != "pending" or req["expires"] <= self.now():
+                raise Problem("申请已处理或过期，请刷新")
+            if code != req["code"] or action not in ("approve", "reject"):
+                raise Problem("请核对申请信息")
+            req.update(
+                state="approved" if action == "approve" else "rejected",
+                operator=admin,
+                updated=self.now(),
+            )
+            save(path, req)
+
+    def snapshot(self):
+        with self.lock:
+            rows = []
+            for _, r in self.records():
+                item = {
+                    k: r[k]
+                    for k in (
+                        "id",
+                        "name",
+                        "code",
+                        "label",
+                        "platform",
+                        "src",
+                        "state",
+                        "created",
+                        "updated",
+                        "expires",
+                    )
+                }
+                if item["state"] in ("pending", "approved") and item["expires"] <= self.now():
+                    item["state"] = "expired"
+                rows.append(item)
+            cfg = read(self.shared)
+            rows.sort(key=lambda x: (x["state"] == "pending", x["updated"]), reverse=True)
+            return dict(
+                rows=rows,
+                expires=cfg["expires"],
+                sha256=cfg["sha256"],
+                now=self.now(),
+                host=self.network["PUBLIC_HOST"],
+            )
+
+    def reconcile(self):
+        """Grant business membership only after receipt and a separate authenticated management connection."""
+        with self.lock:
+            now = self.now()
+            for path, req in list(self.records()):
+                key = req["id"]
+                state = req["state"]
+                if state in ("active", "rejected", "expired", "review"):
+                    self.retry_at.pop(key, None)
+                    if req["updated"] < now - 7 * 86400:
+                        path.unlink(missing_ok=True)
+                    continue
+                if state in ("approved", "pending") and req["expires"] <= now:
+                    req.update(state="expired", updated=now)
+                    save(path, req)
+                    continue
+                if state not in ("received", "offered") or self.retry_at.get(key, 0) > now:
+                    continue
+                self.retry_at[key] = now + 5
+                try:
+                    device = self.data / "devices" / req["name"]
+                    auth = Authority(self.cli, device / "authority.json")
+                    if not auth.record.enabled:
+                        req.pop("bundle", None)
+                        req.update(state="rejected", updated=now)
+                        save(path, req)
+                        continue
+                    if not auth.connected(auth.record.active):
+                        if state == "offered" and req["expires"] <= now:
+                            with grant_lock(self.data):
+                                auth.disable()
+                            req.pop("bundle", None)
+                            req.update(state="expired", updated=now)
+                            save(path, req)
+                        elif state == "received" and now - req["updated"] > 1800:
+                            req.update(state="review", updated=now)
+                            save(path, req)
+                        continue
+                    req.pop("bundle", None)
+                    if state == "offered":
+                        req.update(state="received", updated=now)
+                        save(path, req)
+                    with grant_lock(self.data):
+                        if (device / "manual.json").exists() or now - req["updated"] > 1800:
+                            req.update(state="review", updated=now)
+                        else:
+                            Web(self.data).approve(req["name"])
+                            req.update(state="active", updated=now)
+                        save(path, req)
+                    self.retry_at.pop(key, None)
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    Problem,
+                    Retry,
+                    Refused,
+                    subprocess.TimeoutExpired,
+                ):
+                    continue

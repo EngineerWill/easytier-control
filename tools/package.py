@@ -19,8 +19,18 @@ import release  # noqa: E402
 PYZIP = "vendor/python/python-3.14.11-embed-amd64.zip"
 PYHASH = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
 PREFIX = "easytier-control/"
+H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
+CLIENT_FILES = [
+    "install.cmd",
+    "install.ps1",
+    PYZIP,
+    "vendor/python/LICENSE.txt",
+    "vendor/python/README.md",
+    "lab/wincheck.py",
+]
 COMMON = [
     "release.py",
+    "deploy/join.py",
     "client.conf.example",
     "docs/deploy.md",
     "lab/renewal.py",
@@ -37,7 +47,7 @@ COMMON = [
 ]
 
 
-def payload(osname, prefill):
+def payload(osname, prefill, server=True):
     pkg = release.baseline(osname)
     binary = f"vendor/easytier/{pkg.tag}/{pkg.name}"
     release.check_archive(pkg, ROOT / binary)
@@ -49,19 +59,25 @@ def payload(osname, prefill):
             "lab/linux.py",
             "lab/gate.py",
             "lab/run-linux.sh",
-            "lab/deployment.py",
         ]
+        if server:
+            names += [
+                "lab/deployment.py",
+                "lab/onboarding.py",
+                H11,
+                "vendor/h11/LICENSE.txt",
+                "vendor/h11/README.md",
+                "tools/package.py",
+                "deploy/desk.py",
+                "deploy/admission.py",
+                "deploy/desk/index.html",
+                "deploy/desk/style.css",
+                "deploy/desk/desk.js",
+            ]
     else:
         if hashlib.sha256((ROOT / PYZIP).read_bytes()).hexdigest() != PYHASH:
             raise ValueError("Python archive mismatch")
-        names += [
-            "install.cmd",
-            "install.ps1",
-            PYZIP,
-            "vendor/python/LICENSE.txt",
-            "vendor/python/README.md",
-            "lab/wincheck.py",
-        ]
+        names += CLIENT_FILES
     entries = {}
     for name in names:
         p = ROOT / name
@@ -73,6 +89,8 @@ def payload(osname, prefill):
         if name.endswith((".cmd", ".ps1")):
             data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         entries[PREFIX + name] = data
+    if server and osname == "linux":
+        entries.update(payload("windows", None, server=False))
     if prefill and osname == "linux":
         config.server(prefill)
         # Use only known, validated parameters; never copy comments or unrelated files.
@@ -83,6 +101,22 @@ def payload(osname, prefill):
         )
         entries[PREFIX + "server.conf"] = (cleaned + "\n").encode()
     return entries
+
+
+def client_base(path):
+    # No server configuration, site grant, private keys or state files in the base ZIP.
+    items = payload("windows", None, server=False)
+    linux = payload("linux", None, server=False)
+    items.update(
+        {name: value for name, value in linux.items() if not name.endswith("server.conf.example")}
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, value in items.items():
+            archive.writestr(
+                name,
+                value,
+                compress_type=zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED,
+            )
 
 
 def pack(out, osname, prefill=None):

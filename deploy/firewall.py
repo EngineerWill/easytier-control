@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from config import LOOPBACK, Problem, read
+from config import DESK_PORT, JOIN_PORT, LOOPBACK, Problem, read
 
 TABLE = "et_control_v1"
 CHAIN = "et_control_input_v1"
@@ -36,6 +36,7 @@ def rules(settings):
     common = 'iifname "lo" accept\n'
     if settings["role"] == "server":
         ports = ",".join(str(n[x]) for x in ("HTTPS_PORT", "CONFIG_PORT", "RENEW_PORT"))
+        ports += f",{JOIN_PORT},{DESK_PORT}"
         hidden = ",".join([ports, str(LOOPBACK["WEB"]), str(LOOPBACK["RAW"])])
         common += f"""iifname "etctl0" ip daddr {n["MGMT_IP"]} ip saddr {n["MGMT_CIDR"]} tcp dport {{ {ports} }} accept
         iifname "etctl0" ip daddr {n["MGMT_IP"]} icmp type echo-request accept

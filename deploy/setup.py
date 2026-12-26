@@ -16,6 +16,7 @@ REPO = HERE.parent
 sys.path[:0] = [str(HERE), str(REPO / "lab"), str(REPO)]
 import authority
 import config
+import join
 import platform_ops as host
 from agent import credentials, tool
 from config import LOOPBACK, VERSION, Problem, read, save, write
@@ -83,9 +84,23 @@ def write_app(app):
         "firewall.py",
         "winservice.py",
         "platform_ops.py",
+        "join.py",
     ):
         shutil.copyfile(HERE / name, app / name)
     shutil.copyfile(REPO / "lab" / "renewal.py", app / "renewal.py")
+
+
+def write_portal(app):
+    sys.path.insert(0, str(REPO / "tools"))
+    import package
+
+    for name in ("desk.py", "admission.py"):
+        shutil.copyfile(HERE / name, app / name)
+    (app / "desk").mkdir()
+    for name in ("index.html", "style.css", "desk.js"):
+        shutil.copyfile(HERE / "desk" / name, app / "desk" / name)
+    shutil.copyfile(REPO / package.H11, app / "h11.whl")
+    package.client_base(app / "join-base.zip")
 
 
 def initial_data(data, role, settings):
@@ -181,13 +196,26 @@ class Unrecovered(BaseException):
     pass
 
 
-def install_candidate(pkg, archive, role, settings, existing):
+def install_candidate(pkg, archive, role, settings, existing, signup=None):
     job = HOME / "backups" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
     job.mkdir(mode=0o700, parents=True)
     new = job / "new"
     new.mkdir(mode=0o700)
     verified_release(pkg, archive, new / "bin")
     write_app(new / "app")
+    if role == "server":
+        write_portal(new / "app")
+    if signup:
+        try:
+            settings = join.acquire(signup["site"], new / "bin", HOME, signup["label"])
+        except BaseException:
+            # Nothing installed or backed up yet. Keep the separate protected pending receipt.
+            if job.resolve() == job and job.parent == HOME.resolve() / "backups":
+                shutil.rmtree(job, ignore_errors=True)
+            raise
+        # The site was preflighted before connection and validate_delivery checked the same
+        # networks and ports. Windows can retain the temporary adapter's routes briefly.
+        preflight("client", settings, True)
     if not existing:
         initial_data(new / "data", role, settings)
     save(new / "version.json", dict(version=pkg.tag, digest=pkg.digest, role=role))
@@ -235,7 +263,7 @@ def install_candidate(pkg, archive, role, settings, existing):
         raise
 
 
-def install(role, settings, offline, existing):
+def install(role, settings, offline, existing, signup=None):
     # Run from a fixed private directory, never the caller's current directory.
     release.CACHE = HOME / "downloads"
     system = "windows" if WIN else "linux"
@@ -246,12 +274,19 @@ def install(role, settings, offline, existing):
 
     def attempt(pkg, path):
         try:
-            return install_candidate(pkg, path, role, settings, existing)
+            return install_candidate(pkg, path, role, settings, existing, signup)
+        except join.RegistrationError:
+            raise
         except Problem as e:
             print("本次尝试失败，" + str(e), file=sys.stderr)
             raise
 
-    version = release.select_and_run(system, attempt, offline=offline)
+    version = release.select_and_run(
+        system, attempt, offline=offline, stop_on=(join.RegistrationError,)
+    )
+    if signup:
+        (HOME / "pending.json").unlink(missing_ok=True)
+        print("本机独立身份已生效。业务网配置会自动同步，请在审批页的全部记录查看进度。")
     print("服务已启动 " + SERVICE + " · " + version)
     show_status()
 
@@ -277,7 +312,9 @@ def show_status():
     if state["role"] == "server":
         print(f"管理网页 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}  仅限指定设备")
         print("账号信息仅保存在 " + str(data / "admin-login.txt"))
-        print("按设备分别分发以下文件，内含私钥，不要公开。")
+        print(f"设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/  登录管理网页后打开。")
+        print("普通用户共用安装包 " + str(HOME / "downloads" / "EasyTier-Join.zip"))
+        print("以下为管理员或手动签发的专属文件，内含私钥，不要分发给其他人。")
         for path in sorted((data / "exports").glob("*/client.conf")):
             print("  " + str(path))
     else:
@@ -286,11 +323,12 @@ def show_status():
             print(
                 f"管理员证书目录 {data / 'admin'}；管理地址 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}"
             )
+            print(f"同一浏览器登录后打开设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/")
         try:
             rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
             print("业务实例已启动，CLI 节点数 " + str(len(rows)))
         except (OSError, Retry, sp.TimeoutExpired):
-            print("业务实例尚未就绪，请核对中台登记和审批状态。")
+            print("尚未取得业务节点列表。首次接入请等待审批和同步，稍后再查看状态。")
 
 
 def manage(args):
@@ -337,14 +375,15 @@ def manage(args):
     if not host.running():
         raise Problem("请先启动控制服务。")
     if action == "issue":
-        print(
-            "已生成专属文件 "
-            + str(
-                authority.enroll(
-                    data, lambda *cmd: credentials(HOME / "bin", *cmd), name, args.admin
+        with authority.grant_lock(data):
+            print(
+                "已生成专属文件 "
+                + str(
+                    authority.enroll(
+                        data, lambda *cmd: credentials(HOME / "bin", *cmd), name, args.admin
+                    )
                 )
             )
-        )
     elif action == "approve":
         web = authority.Web(data)
         print("已提交授权，待设备同步。业务 IP " + str(web.approve(name, args.ip)))
@@ -352,8 +391,12 @@ def manage(args):
         web = authority.Web(data)
         web.login()
         nid = read(data / "business.json")["network_id"]
-        uid = read(data / "devices" / name / "identity.json")["id"]
-        web.api("DELETE", f"networks/{nid}/members/{uid}")
+        folder = data / "devices" / name
+        uid = read(folder / "identity.json")["id"]
+        with authority.grant_lock(data):
+            # Never let an in-flight automatic approval restore a withdrawn member.
+            save(folder / "manual.json", {"automatic": False})
+            web.api("DELETE", f"networks/{nid}/members/{uid}")
         print("业务权限已移除。离线设备重新同步后生效，管理凭据未吊销。")
     elif action == "revoke":
         record = data / "devices" / name / "authority.json"
@@ -363,9 +406,11 @@ def manage(args):
         web.login()
         uid = read(record.parent / "identity.json")["id"]
         nid = read(data / "business.json")["network_id"]
-        if any(m["device_id"] == uid for m in web.api("GET", f"networks/{nid}/members")["members"]):
-            raise Problem("先执行 withdraw 并确认业务授权已清除，再吊销管理网凭据。")
         with authority.grant_lock(data):
+            if any(
+                m["device_id"] == uid for m in web.api("GET", f"networks/{nid}/members")["members"]
+            ):
+                raise Problem("先执行 withdraw 并确认业务授权已清除，再吊销管理网凭据。")
             Authority(lambda *cmd: credentials(HOME / "bin", *cmd), record).disable()
         print("已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。")
 
@@ -396,20 +441,43 @@ def main():
     ap.add_argument("--admin", action="store_true")
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--ip")
+    ap.add_argument("--label", help="通用包申请时显示的设备名称，默认使用电脑名称")
     args = ap.parse_args()
     os.umask(0o077)
     if args.check and args.action not in ("server", "client"):
         raise Problem("预检仅支持 server/client。")
+    if args.admin and args.action != "issue":
+        raise Problem("仅可在服务器上以 issue --admin 签发管理员专属文件。")
+    if args.label is not None and args.action != "client":
+        raise Problem("--label 仅适用于通用包客户端申请。")
     if args.name and args.action not in ("issue", "approve", "withdraw", "revoke"):
         raise Problem("无法识别的额外参数")
     conf = None
+    signup = None
     if args.action in ("server", "client"):
         source = (args.config or (REPO / (args.action + ".conf"))).resolve()
         if args.action == "server":
             conf = config.server(source)
             offline = conf["OFFLINE"]
+        elif not args.config and source.exists() and (REPO / "join.json").is_file():
+            raise Problem(
+                "通用包与专属 client.conf 混在同一目录。请解压到空目录，避免安装错误身份。"
+            )
+        elif not args.config and not source.exists() and (REPO / "join.json").is_file():
+            info = join.site(REPO / "join.json")
+            signup = {"site": info, "label": args.label}
+            offline = info["offline"]
+            conf = {
+                "network": info["settings"],
+                "grant": {"expiry_unix": info["expires"]},
+                "name": "自动申请",
+                "ip": "临时地址",
+                "admin": False,
+            }
         else:
             conf, offline = config.client(source)
+            if args.label is not None:
+                raise Problem("专属配置已绑定设备名，不能使用 --label。")
         if args.check:
             preflight(args.action, conf, False)
             print("仅检查模板、端口和网段。未执行部署，未验证异地连通性。")
@@ -443,7 +511,9 @@ def main():
             state = read(HOME / "data" / "settings.json")
             if state["role"] != args.action:
                 raise Problem("该机器已安装其他角色。")
-            if args.action == "client" and state["device"] != conf["device"]:
+            if signup and state["network"]["mgmt_name"] != signup["site"]["network"]:
+                raise Problem("本机已加入其他站点，未提交申请。")
+            if not signup and args.action == "client" and state["device"] != conf["device"]:
                 raise Problem("本机已绑定其他设备，不替换凭据。")
             if args.action == "server" and state["network"] != conf:
                 raise Problem("已安装服务器的配置与模板不同，不自动覆盖。")
@@ -455,7 +525,7 @@ def main():
         if not WIN and firewall.current():
             raise Problem("同名防火墙表已存在，请检查。")
         preflight(args.action, conf, False)
-        install(args.action, conf, args.offline or offline, False)
+        install(args.action, conf, args.offline or offline, False, signup)
 
 
 if __name__ == "__main__":

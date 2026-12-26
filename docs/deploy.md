@@ -2,16 +2,18 @@
 
 目标为 Ubuntu 22.04 / 24.04 x86_64 云服务器，以及 Windows 10/11 x64 或 Ubuntu x86_64 客户端。首次试部署保留原网络、原服务和原端口。所有命令在新包解压后的 `easytier-control` 目录执行。**请勿在上级旧项目目录执行。**
 
-## 1　准备两份预填文件
+## 1　选对安装包
 
-| 文件 | 谁填写 | 要填写的内容 |
+| 使用者 | 所需文件 | 启动方式 |
 |---|---|---|
-| `server.conf` | 服务器管理员 | 公网 IPv4 或域名、管理员和普通设备名、两个互不重叠的网段、端口 |
-| `client.conf` | 服务器签发 | 每台设备一份，包含服务器地址、设备名称、独立凭据和证书。收到原件后无需输入密钥 |
+| Ubuntu 服务器 | `EasyTier-Control-Ubuntu-x64.tar.gz` 和站点的 `server.conf` | 首次执行 `sudo bash install.sh server` |
+| 首台 Windows 管理员 | `EasyTier-Control-Windows-x64.zip` 和本人专属 `client.conf` | 双击 `install.cmd`，按第 4 节导入证书 |
+| 其他管理员 | 按系统使用上面对应的包和另外签发的专属 `client.conf` | 见第 4 节 |
+| 所有普通设备 | 在本站审批页下载同一个 `EasyTier-Join.zip`，自带 `join.json` | Windows 双击 `install.cmd`，Ubuntu 执行 `sudo bash install.sh client` |
 
-服务器包中如果已有预填的 `server.conf`，请先核对 `PUBLIC_HOST` 和设备列表。没有此文件时，复制 `server.conf.example` 并填写。设备名只使用小写英文开头的字母、数字和短横线，多个用英文逗号分隔。管理员和普通设备不能重名。首次试用建议一台管理员电脑 `admin-pc` 和一台普通电脑 `office-pc`。
+**新增普通用户只需第 5、6 节。** 每次完整解压到空目录。通用包不应和任何专属配置混放。
 
-`client.conf.example` 只说明预填格式，不能直接入网。服务器会自动填好 `ENROLLMENT_B64`，内容相当于明文私钥。只通过可信渠道向对应设备发送，不上传 Git、不发到聊天群、不重复复制到其他机器。管理员文件还有浏览器证书及其导入密码，须单独保管。
+首次安装前核对服务器包中的 `server.conf`。Git 副本没有预填文件时，复制 `server.conf.example` 为 `server.conf`，填写 `PUBLIC_HOST`、网段及端口。建议保留 `ADMIN_DEVICES=admin-pc` 和空的 `DEVICES=`。多个管理员名称用英文逗号分隔，名称用小写英文字母开头，最多 32 个小写字母、数字或短横线。这里填写的是本项目的标识，和 Windows 登录名无关。只有需要预先逐台签发普通设备专属文件时才填 `DEVICES`。
 
 ## 2　开通新网的公网入口
 
@@ -20,7 +22,7 @@
 | 云安全组及主机防火墙 | TCP 12120 | 新管理网接入，允许客户端访问 |
 | 云安全组及主机防火墙 | TCP 12110 和 UDP 12110 | 业务网接入和中继，允许客户端访问 |
 | 旧 EasyTier | 11010 | 不关闭、不占用 |
-| 管理网接口 `etctl0` | TCP 12443、22120、19443 | 分别为管理员 HTTPS、受保护的配置下发、续期。禁止公网放行 |
+| 管理网接口 `etctl0` | TCP 12443、12445、19444、22120、19443 | 分别为控制台、审批页、临时申请、配置下发、续期。禁止公网放行 |
 | 云主机内部 | TCP 12111、22121 | 内部 Web API 和原始配置服务。禁止公网放行 |
 | 每台主机本地 | TCP 16788、16789、16790 | 独立 RPC 和客户端内部连接，禁止公网放行 |
 | 业务客户端 | TCP/UDP 12151 | 业务监听。无须统一把客户端公网端口映射到此端口，直连受 NAT 和防火墙影响 |
@@ -33,12 +35,14 @@ Linux 服务只管理专用 nftables 表 `inet et_control_v1`。原始配置服�
 sudo ufw allow 12120/tcp
 sudo ufw allow 12110/tcp
 sudo ufw allow 12110/udp
-sudo ufw allow in on etctl0 from 10.240.61.0/24 to 10.240.61.1 port 12443,22120,19443 proto tcp
+sudo ufw allow in on etctl0 from 10.240.61.0/24 to 10.240.61.1 port 12443,12445,19444,22120,19443 proto tcp
 ```
 
 修改过网段或端口时，同步修改安全组和 UFW 参数。以上 UFW 规则需要自行管理，卸载程序不会改动原 UFW 规则。若其他防火墙工具重置了 nftables，重新启动本项目服务并检查规则。
 
-## 3　安装云服务器
+## 3　安装或升级云服务器
+
+### 首次部署本项目
 
 将 Ubuntu 压缩包上传到服务器，在新的空目录中解压，再进行预检和安装。
 
@@ -54,7 +58,20 @@ sudo bash install.sh status
 
 安装完成后应看到 `easytier-control.service` 和“最近管理检查 正常”。数据保存在 `/opt/easytier-control/data`，和原来的 `/opt/easytier-node` 分开。安装过程会随机生成网络密钥，修改内置账号密码，禁用公开注册，创建业务网络和两个独立证书用途。不要将整个数据目录分发给客户端。
 
-## 4　领取每台设备的文件
+### 已经装过本项目双网服务
+
+如果已经有 `easytier-control.service`，先备份 `/opt/easytier-control` 和控制台数据库，保留外部登录通道。检查管理网内的 TCP `12445` 和 `19444` 没有冲突，按第 2 节检查防火墙。将新版 Ubuntu 包解压到新目录，进入该目录后执行更新。
+
+```bash
+sudo bash install.sh update
+sudo bash install.sh status
+```
+
+该操作会短暂重启双网服务，继承已安装的配置、已签发的设备身份和业务网数据库。原有管理员可以直接登录设备审批页。已有普通客户端无需重新申请。只有旧版单网时走「首次部署本项目」，不要对旧目录运行这里的更新命令。
+
+## 4　接入管理员设备
+
+### 专属文件与证书
 
 先用以下命令核对文件位置和 CA 文件的 SHA-256。在私密终端查看管理登录信息，文件三行依次是管理地址、账号、随机密码。
 
@@ -64,9 +81,9 @@ sudo sha256sum /opt/easytier-control/data/pki/ca.crt
 sudo cat /opt/easytier-control/data/admin-login.txt
 ```
 
-- 管理员电脑只领取 `/opt/easytier-control/data/exports/admin-pc/client.conf`。
-- 普通电脑只领取 `/opt/easytier-control/data/exports/office-pc/client.conf`。
-- 后续增加 Linux 设备可运行 `sudo bash install.sh issue linux-01`。增加管理员设备可运行 `sudo bash install.sh issue admin-backup --admin`。
+- 首台管理员领取 `/opt/easytier-control/data/exports/admin-pc/client.conf`。专属文件含凭据和私钥，只能用于目标设备。
+- 增加另一台管理员设备可在云端运行 `sudo bash install.sh issue admin-backup --admin`，给新设备取对应目录的文件。普通用户无法通过通用包申请成为管理员。
+- 保留手工签发方式，如 `sudo bash install.sh issue linux-01`。手工签发方式需要逐台交付文件并另外批准业务访问。日常增加普通用户无需此步骤。
 
 如使用普通 SSH 用户和 SFTP，可先在该用户自己的安全目录创建受限副本，再通过 SFTP 下载。以下只复制一台设备的文件。下载后妥善清理该临时副本，不要将服务器目录改为全员可读。
 
@@ -75,9 +92,7 @@ mkdir -m 700 "$HOME/et-admin-pc"
 sudo install -m 600 -o "$(id -un)" /opt/easytier-control/data/exports/admin-pc/client.conf "$HOME/et-admin-pc/client.conf"
 ```
 
-## 5　安装客户端
-
-### Windows
+### Windows 管理员
 
 完整解压 Windows ZIP，把本机专属的 `client.conf` 放在 `install.cmd` 旁。双击 `install.cmd`，同意管理员权限请求。已内置独立 Python 运行时，无须安装系统 Python。服务名为 `EasyTierControl`，目录为 `%ProgramFiles%\EasyTierControl`。
 
@@ -97,7 +112,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 certificat
 
 重开浏览器，默认访问 [管理网页](https://10.240.61.1:12443)，选择本机的管理员证书并登录。普通设备不要运行证书导入命令。卸载服务不会删除用户已导入的证书，设备退役时须在 Windows 当前用户证书库单独移除对应的管理员证书和 CA。
 
-### Ubuntu
+### Ubuntu 管理员
 
 使用同一 Ubuntu 包，放入本机专属的 `client.conf`，明确选择客户端角色。即使目录里存在 `server.conf`，客户端操作也只读取客户端文件。
 
@@ -110,16 +125,35 @@ sudo bash install.sh status
 
 如果这台 Linux 机器也负责网页管理，请将 `/opt/easytier-control/data/admin/` 中的 `management.p12` 和 `ca.crt` 安全地导入该设备浏览器，导入密码见同目录 `password.txt`。仅在核对服务器 CA 摘要后信任。
 
-## 6　管理员批准业务网接入
+### 首台管理员打开审批页
 
-第一次安装成功只说明管理连接通过检查。**新设备未经批准不会自动获得业务 IP。** 在云服务器新项目目录执行以下命令进行首轮验收，逐台批准。
+在管理员设备上选择浏览器证书并登录默认控制台 [https://10.240.61.1:12443/](https://10.240.61.1:12443/)，用**同一浏览器、同一管理 IP** 打开 [https://10.240.61.1:12445/](https://10.240.61.1:12445/)。若更改过管理网段，替换为实际管理 IP。审批页使用本站业务网账号的现有登录会话。普通设备无权访问这两个页面。
 
-```bash
-sudo bash install.sh approve admin-pc
-sudo bash install.sh approve office-pc
-```
+如管理员电脑也需要和业务设备互访，待管理端登记后在云端执行 `sudo bash install.sh approve admin-pc`。管理权限和业务网成员资格分别控制。其他手动签发的设备也按实际标识执行此命令。
 
-这两个命令通过本机 Web API 核对已签发的设备 ID，在业务网添加成员，并为没有设置监听的设备填入业务端口。需要手动指定地址时可用 `sudo bash install.sh approve office-pc --ip 10.240.62.40`，先确认地址未被使用。也可在 Web 的网络成员管理中手动添加已登记设备；仅在网页批准时请同时检查节点的监听列表。不要再手工创建第二份同名业务网络。
+## 5　普通用户安装通用包
+
+1. 管理员在审批页点击「下载安装包」，将 `EasyTier-Join.zip` 和页面显示的 SHA-256 通过可信渠道发给用户。服务器也保留一份 `/opt/easytier-control/downloads/EasyTier-Join.zip`。包在服务器初次部署后生成，来自不同站点的包不能混用。
+2. 用户核对文件摘要。Windows 可运行 `Get-FileHash .\EasyTier-Join.zip -Algorithm SHA256`，Ubuntu 可运行 `sha256sum EasyTier-Join.zip`。完整解压到空目录，确认有 `join.json`，无需编辑配置。
+3. Windows x64 双击 `install.cmd` 并同意系统授权。Ubuntu x86_64 在解压后的 `easytier-control` 目录执行 `sudo bash install.sh client`。如需先做本机预检，可执行 `.\install.ps1 -Check` 或 `bash install.sh client --check`。预检不会发起申请。
+4. 安装器临时连接受限管理网，显示设备标识和 **8 位核对码**。把核对码通过已知可信渠道告知管理员，保持安装窗口开启。申请默认保留 15 分钟，等待时会定期显示剩余时间。
+5. 管理员在「待审批」核对申请人和核对码，点「批准入网」并确认。拒绝或超时后，设备无法领取独立凭据。怀疑冒名时请拒绝，不要仅依据电脑名称批准。
+
+设备显示名默认取本机名称，可重名。需要自定义时，在管理员 PowerShell 中执行 `.\install.ps1 -DeviceName "仓库电脑"`，或在 Ubuntu 执行 `sudo bash install.sh client --label "仓库电脑"`。最终设备标识带随机后缀，运维命令使用完整标识。
+
+## 6　确认设备已入网
+
+批准后客户端自动领取独立凭据，退出临时连接，建立常驻管理连接。服务确认新身份上线并核对机器 ID 后自动授权业务网。**通用包用户无需再执行一次 `approve`。** 先在审批页的「全部记录」查看进度，再在控制台的业务网成员中核对当前地址和权限。审批页保留最近 7 天的申请结果，当前成员资格以控制台为准。
+
+| 现象 | 处理方法 |
+|---|---|
+| 申请期间窗口被关闭 | 同一台机器重跑同一安装包。有效期内会尝试续用申请，已领取且安装尚未完成时会复用保存在本机的独立身份 |
+| 申请超时或被拒绝 | 先核实原因，重新运行可提交新申请 |
+| 已批准但仍在同步 | 检查独立管理连接、设备登记、控制台账号和日志。领取后 30 分钟仍未完成会转为「需人工检查」，确认设备身份后可手动执行 `sudo bash install.sh approve 设备标识` |
+| 通用包过期或疑似泄露 | 在审批页点击「更换接入凭据」，下载并重新分发新包。旧凭据和未领取的申请失效。已经领取的独立凭据需逐台撤销 |
+| 需要固定业务 IP | 默认自动分配并保留。可在控制台手动设置，或使用 `sudo bash install.sh approve 设备标识 --ip 10.240.62.40`，先确认地址空闲 |
+
+通用包默认有效 30 天。不要公开发布到 GitHub、网盘公共链接或群公告。控制台初始随机密码由部署程序保存在受保护目录中。自动授权和服务器管理命令会使用该账号，请勿只在网页单方面修改密码而不更新服务端凭据。
 
 等待约一分钟并分别运行状态检查。预期管理地址在 `10.240.61.0/24`，业务地址在 `10.240.62.0/24`。用另一台设备的实际业务地址验证互访。CLI 显示 `p2p` 时为直连，`relay` 时为中继。公网 NAT 条件会影响打洞结果。
 
@@ -142,7 +176,7 @@ sudo /opt/easytier-control/bin/easytier-cli -p 127.0.0.1:16789 peer
 | 卸载 | `sudo bash install.sh uninstall` | `.\install.ps1 uninstall` |
 
 - 已安装的相同设备再次安装不会替换身份。更新时先停新项目服务并备份旧程序和数据，候选启动失败时尝试恢复，再按策略尝试随附包。若恢复本身失败，程序会停止并给出备份路径。跨版本迁移后的数据库不能保证由旧程序直接读取。升级前另做完整备份。
-- 先执行 `sudo bash install.sh withdraw office-pc` 撤销业务访问。设备在线同步后，再执行 `sudo bash install.sh revoke office-pc` 吊销管理凭据。离线缓存可能延迟撤权。丢失或失陷设备还应在业务服务器单独禁用访问。
+- 把示例中的 `office-pc` 替换为实际完整标识。先执行 `sudo bash install.sh withdraw office-pc` 撤销业务访问。设备在线同步后，再执行 `sudo bash install.sh revoke office-pc` 吊销管理凭据。离线缓存可能延迟撤权。丢失或失陷设备还应在业务服务器单独禁用访问。
 - 管理凭据有效期 365 天，剩余 60 天开始自动换发。续期只切换管理实例。超过有效期、设备证书到期或设备丢失时需要重新核准并签发，不要分发旧文件。测试版设备与网页证书有效期三年，证书续签仍需另行安排。
 - 卸载需输入 `DELETE`，只注销新项目服务，Linux 同时清理专用 nftables 表，保留 `backups` 内的含密钥备份。请妥善保管或按组织要求销毁。
 - 本轮已经验证隔离环境中的服务进程、配置签发和双网互访。真实云安全组、systemd 开机启动、Windows SCM/Wintun、浏览器证书导入和异地 NAT 尚需现场确认。全程保留旧网和独立登录云服务器的途径。

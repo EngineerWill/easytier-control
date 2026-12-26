@@ -27,6 +27,9 @@
 !/vendor/easytier/v2.7.2/easytier-windows-x86_64-v2.7.2.zip
 !/vendor/python/python-3.14.11-embed-amd64.zip
 *.etjoin
+*.whl
+!/vendor/h11/h11-0.16.0-py3-none-any.whl
+join.json
 dist/
 *.tar*
 *.exe

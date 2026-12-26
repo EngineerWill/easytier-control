@@ -26,7 +26,7 @@
 <path d="M702 194 L716 201 L716 187 Z" fill="#435f79"/>
 <text x="359" y="176" font-size="18" text-anchor="middle" fill="#1553a0" font-weight="400">加密</text>
 <text x="760" y="176" font-size="18" text-anchor="middle" fill="#1553a0" font-weight="400">管理内网</text>
-<text x="560" y="289" font-size="20" text-anchor="middle" fill="#445b73" font-weight="400">仅指定管理员可经管理网 HTTPS 12443 登录  ·  原始 API 12111 仅本机可见</text>
+<text x="560" y="289" font-size="20" text-anchor="middle" fill="#445b73" font-weight="400">管理网内  ·  申请 19444  ·  续期 19443  ·  指定管理员登录 12443、审批 12445</text>
 <path d="M36 316H1084" stroke="#d8e2ed" stroke-width="2" stroke-dasharray="6 6"/>
 <text x="560" y="358" font-size="21" text-anchor="middle" fill="#006957" font-weight="700">业务网  ·  10.240.62.0/24</text>
 <rect x="36" y="388" width="260" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>

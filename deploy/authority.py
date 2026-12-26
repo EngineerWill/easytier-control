@@ -306,9 +306,11 @@ class Web:
         return row.get("virtual_ipv4") or row.get("allocated_ipv4")
 
 
-def enroll(data, cli, name, admin=False):
+def enroll(data, cli, name, admin=False, *, automatic=False):
     """Create exactly one device grant. Never export the business password or a CA key."""
     name = device_name(name)
+    if automatic and admin:
+        raise Problem("通用包只允许登记普通设备。")
     folder = data / "devices" / name
     export = data / "exports" / name / "client.conf"
     if folder.exists() or export.exists():
@@ -317,14 +319,10 @@ def enroll(data, cli, name, admin=False):
     network = {k: cfg[k] for k in (*PORT_KEYS, "PUBLIC_HOST", "MGMT_CIDR", "BUSINESS_CIDR")}
     network["mgmt_name"] = read(data / "secrets.json")["mgmt_name"]
     used = {read(p)["ip"] for p in (data / "devices").glob("*/identity.json")}
-    ip = next(
-        (
-            str(x)
-            for x in ipaddress.ip_network(cfg["MGMT_CIDR"]).hosts()
-            if str(x) != cfg["MGMT_IP"] and str(x) not in used
-        ),
-        None,
-    )
+    from config import pool
+
+    net, limit = pool(cfg)
+    ip = next((str(net[n]) for n in range(2, limit) if str(net[n]) not in used), None)
     if not ip:
         raise Problem("管理网地址不足。")
     pki = data / "pki"
@@ -363,6 +361,8 @@ def enroll(data, cli, name, admin=False):
             folder / "identity.json",
             dict(name=name, id=uid, admin=admin, ip=ip, browser=admin_cert),
         )
+        if automatic:
+            return bundle
         write(
             export,
             "# 设备专属文件，请通过可信渠道传输，勿跨设备复用或提交 Git。\n"

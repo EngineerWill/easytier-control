@@ -15,6 +15,10 @@ SERVER_FIELDS = set(
 )
 CLIENT_FIELDS = set("SERVER_HOST DEVICE_NAME OFFLINE ENROLLMENT_B64".split())
 LOOPBACK = {"WEB": 12111, "RAW": 22121, "MGMT": 16788, "BIZ": 16789, "TUNNEL": 16790}
+JOIN_PORT = 19444
+DESK_PORT = 12445
+SHARED_DAYS = 30
+PENDING_SECONDS = 15 * 60
 PORT_KEYS = tuple("MGMT_PORT BUSINESS_PORT HTTPS_PORT CONFIG_PORT RENEW_PORT CLIENT_PORT".split())
 VERSION = "et-control-1"
 
@@ -128,11 +132,20 @@ def routing(v):
             raise Problem(k + " 应在 1024 到 65535 之间")
         v[k] = int(v[k])
     ports = [v[k] for k in PORT_KEYS]
-    if len(set(ports)) != len(ports) or set(ports) & (set(LOOPBACK.values()) | {11010}):
+    if len(set(ports)) != len(ports) or set(ports) & (
+        set(LOOPBACK.values()) | {11010, JOIN_PORT, DESK_PORT}
+    ):
         raise Problem("存在端口冲突，11010 和项目内部端口保留。")
     v["MGMT_IP"] = str(nets[0][1])
     v["PREFIX"] = nets[0].prefixlen
     return v
+
+
+def pool(network):
+    # Keep the high quarter of the management subnet for short-lived, unapproved clients.
+    mgmt = ipaddress.IPv4Network(network["MGMT_CIDR"])
+    start = mgmt.num_addresses * 3 // 4
+    return mgmt, start
 
 
 def server(path):
@@ -145,7 +158,7 @@ def server(path):
     if len(names) != len(set(names)):
         raise Problem("设备名有重复")
     if len(names) > min(
-        ipaddress.ip_network(d["MGMT_CIDR"]).num_addresses - 3,
+        pool(d)[1] - 2,
         ipaddress.ip_network(d["BUSINESS_CIDR"]).num_addresses - 2,
     ):
         raise Problem("设备数量超过地址池")
@@ -158,6 +171,10 @@ def encode(bundle):
 
 def client(path):
     d = prefill(path, CLIENT_FIELDS)
+    return decode_enrollment(d)
+
+
+def decode_enrollment(d):
     device_name(d["DEVICE_NAME"])
     check_host(d["SERVER_HOST"])
     try:

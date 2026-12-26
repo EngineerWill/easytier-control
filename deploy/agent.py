@@ -17,7 +17,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP))
 sys.path.insert(1, str(APP.parent / "lab"))
-from config import LOOPBACK, Problem, read, save
+from config import DESK_PORT, JOIN_PORT, LOOPBACK, Problem, read, save
 from renewal import Agent, Authority, Refused, Retry
 
 if os.name != "nt":
@@ -126,8 +126,14 @@ class Runtime:
         self.config_links = set()
         self.last_error = ""
         self.cap = asyncio.Semaphore(192)
+        self.join_cap = asyncio.Semaphore(18)
         self.ready_file = self.home / "ready.json"
         if self.server:
+            import desk
+            from admission import Applications
+
+            self.desk = desk
+            self.apps = Applications(self.home, self.data, self.cfg, self.cli)
             self.keys = read(self.data / "secrets.json")
             self.tls = ctx_server(self.data)
             self.mutex = threading.Lock()
@@ -208,7 +214,13 @@ class Runtime:
             "--tcp-stun-servers",
         ]
         if self.server:
+            from admission import management_acl
+
+            acl = self.data / "access.toml"
+            management_acl(acl, c)
             cmd += [
+                "-c",
+                str(acl),
                 "--credential-file",
                 str(self.data / "grants.json"),
                 "--listeners",
@@ -318,6 +330,7 @@ class Runtime:
                     if not (self.data / "devices" / name / "identity.json").is_file():
                         enroll(self.data, self.cli, name, k == "ADMIN_DEVICES")
             save(self.data / "initialized", {"ok": True})
+        self.apps.init_package()
 
     def peer(self, writer, kind):
         src = writer.get_extra_info("peername")[0]
@@ -330,7 +343,7 @@ class Runtime:
             auth = Authority(self.cli, meta.parent / "authority.json")
             if not auth.record.enabled:
                 break
-            if kind == "HTTPS_PORT":
+            if kind in ("HTTPS_PORT", "DESK"):
                 if not info["admin"] or info["browser"] != fingerprint:
                     break
             elif auth.record.identity != fingerprint:
@@ -345,6 +358,24 @@ class Runtime:
 
     async def handle(self, kind, r, w):
         try:
+            if kind == "APPLY":
+                if self.join_cap.locked():
+                    return
+                async with self.join_cap:
+                    raw = await asyncio.wait_for(r.readline(), 6)
+                    if len(raw) > 1536:
+                        return
+                    msg = json.loads(raw)
+                    src = w.get_extra_info("peername")[0]
+                    try:
+                        result = await asyncio.to_thread(self.apps.request, src, msg)
+                    except (Problem, ValueError, KeyError, TypeError):
+                        result = {"state": "invalid"}
+                    except Exception:
+                        result = {"state": "retry"}
+                    w.write(json.dumps(result).encode() + b"\n")
+                    await asyncio.wait_for(w.drain(), 8)
+                return
             if self.cap.locked():
                 return
             async with self.cap:
@@ -354,7 +385,9 @@ class Runtime:
                     )
                     return
                 auth, fp, src = self.peer(w, kind)
-                if kind == "RENEW_PORT":
+                if kind == "DESK":
+                    await self.desk.handle(self.apps, r, w, fp)
+                elif kind == "RENEW_PORT":
                     msg = json.loads(await asyncio.wait_for(r.readline(), 8))
                     try:
                         response = await asyncio.to_thread(
@@ -421,23 +454,41 @@ class Runtime:
             return False
         return self.exchange("confirm", self.agent.current.credential_id)["state"] == "confirmed"
 
+    async def process_requests(self):
+        while not self.stop.is_set():
+            try:
+                await asyncio.to_thread(self.apps.reconcile)
+            except Exception:
+                log("设备申请队列暂不可用，稍后重试。")
+            await asyncio.sleep(3)
+
     async def run(self):
         listeners = []
+        worker = None
         self.ready_file.unlink(missing_ok=True)
         try:
             if self.server:
+                from admission import registration_tls
+
                 await asyncio.to_thread(self.prepare_server)
-                for k in ("CONFIG_PORT", "RENEW_PORT", "HTTPS_PORT"):
+                for k, port in [
+                    ("CONFIG_PORT", self.cfg["CONFIG_PORT"]),
+                    ("RENEW_PORT", self.cfg["RENEW_PORT"]),
+                    ("HTTPS_PORT", self.cfg["HTTPS_PORT"]),
+                    ("DESK", DESK_PORT),
+                    ("APPLY", JOIN_PORT),
+                ]:
                     listeners.append(
                         await asyncio.start_server(
                             lambda r, w, k=k: self.handle(k, r, w),
                             self.ip,
-                            self.cfg[k],
-                            ssl=self.tls,
+                            port,
+                            ssl=registration_tls(self.data) if k == "APPLY" else self.tls,
                             ssl_handshake_timeout=8,
                             limit=16384,
                         )
                     )
+                worker = asyncio.create_task(self.process_requests())
             else:
                 listeners.append(
                     await asyncio.start_server(
@@ -483,6 +534,8 @@ class Runtime:
         finally:
             for listener in listeners:
                 listener.close()
+            if worker:
+                worker.cancel()
             for job in list(self.jobs):
                 self.kill(job)
             self.ready_file.unlink(missing_ok=True)

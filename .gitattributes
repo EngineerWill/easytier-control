@@ -1,5 +1,7 @@
 * text=auto
 *.zip binary
+*.whl binary
+vendor/h11/LICENSE.txt binary
 vendor/easytier/LICENSE text eol=lf
 vendor/easytier/v2.7.2/SHA256SUMS text eol=lf
 *.svg text eol=lf

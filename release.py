@@ -174,7 +174,7 @@ def download(pkg):
     return target
 
 
-def select_and_run(system, operation, *, offline=False):
+def select_and_run(system, operation, *, offline=False, stop_on=()):
     """Never run an unverified fallback. Do not retry a user cancellation."""
     if not offline:
         phase = "查询稳定版"
@@ -186,6 +186,8 @@ def select_and_run(system, operation, *, offline=False):
             phase = f"使用 {selected.tag}"
             print(f"官方稳定版 {selected.tag} / {system} x86_64", flush=True)
             return operation(selected, archive)
+        except stop_on:
+            raise
         except Exception as exc:
             detail = getattr(exc, "code", None) or type(exc).__name__
             print(f"{phase} 失败（{detail}），改用仓库基线 {BASE}。", file=sys.stderr, flush=True)

@@ -1,4 +1,4 @@
-# Windows / Linux 共用。服务器 issue 或首次安装会生成填好的 client.conf。
+# 仅供管理员和手动签发使用。普通客户端直接解压 EasyTier-Join.zip，不填此文件。
 # 每台机器必须使用自己的原件。下方字段用于说明，不要把旧网密钥填入本模板。
 SERVER_HOST=
 DEVICE_NAME=

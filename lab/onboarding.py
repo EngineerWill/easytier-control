@@ -1,0 +1,307 @@
+"""Acceptance test for common installer registration, exclusively in the Linux isolation harness."""
+
+# ruff: noqa: E402
+import hashlib
+import http.client
+import io
+import json
+import shutil
+import ssl
+import subprocess as sp
+import sys
+import threading
+import time
+import zipfile
+from concurrent.futures import Future
+from pathlib import Path
+from unittest.mock import patch
+
+project = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(project / "lab"), str(project / "deploy"), str(project)]
+import authority
+import config
+import deployment as d
+import join
+from linux import note, verify, wait
+
+
+def run(L):
+    server, admin, user, network = d.create(L)
+    d.start(server)
+    data = server.dir / "data"
+    shutil.copyfile(data / "exports" / "admin-pc" / "client.conf", admin.dir / "client.conf")
+    d.start(admin)
+    folder = admin.dir / "data" / "admin"
+    pem = folder / "demo.pem"
+    sp.run(
+        [
+            "openssl",
+            "pkcs12",
+            "-nodes",
+            "-in",
+            str(folder / "management.p12"),
+            "-passin",
+            "stdin",
+            "-out",
+            str(pem),
+        ],
+        input=(folder / "password.txt").read_bytes(),
+        check=True,
+        capture_output=True,
+    )
+    ctx = ssl.create_default_context(cafile=str(folder / "ca.crt"))
+    ctx.load_cert_chain(pem)
+    address = network["MGMT_IP"]
+    desk = config.DESK_PORT
+    cookie = ""
+
+    def request(path, body=None, port=desk, auth=True, origin=True):
+        nonlocal cookie
+        with admin.net():
+            con = http.client.HTTPSConnection(address, port, context=ctx, timeout=22)
+            try:
+                headers = {"Content-Type": "application/json", "X-ET-Control": "desk"}
+                if auth:
+                    headers["Cookie"] = cookie
+                if origin:
+                    headers["Origin"] = f"https://{address}:{port}"
+                con.request(
+                    "POST" if body is not None else "GET",
+                    path,
+                    body=json.dumps(body) if body is not None else None,
+                    headers=headers,
+                )
+                res = con.getresponse()
+                raw = res.read()
+                if res.getheader("Set-Cookie"):
+                    cookie = res.getheader("Set-Cookie").split(";")[0]
+                return res.status, raw
+            finally:
+                con.close()
+
+    def get():
+        status, raw = request("/api/requests")
+        if status != 200:
+            raise AssertionError(f"admin list status {status}")
+        return json.loads(raw)
+
+    def decision(row, action):
+        return request("/api/decision", dict(id=row["id"], code=row["code"], action=action))[0]
+
+    verify(
+        not user.tcp(server.addr, desk) and not user.tcp(server.addr, config.JOIN_PORT),
+        "no public approval or registration socket",
+    )
+    verify(request("/api/requests", auth=False)[0] == 401, "mTLS without Web login denied")
+    verify(request("/download", auth=False)[0] == 401, "common ZIP requires Web login")
+    cookie = "invalid=not-a-session"
+    verify(request("/api/requests")[0] == 401, "invalid session cookie denied")
+    cookie = ""
+    creds = config.read(data / "secrets.json")
+    other = request(
+        "/api/v1/auth/login",
+        dict(username="user", password=authority.Web.form(creds["user"])),
+        network["HTTPS_PORT"],
+    )
+    verify(other[0] == 200 and cookie, "valid login for unrelated user")
+    verify(request("/api/requests")[0] == 401, "other network account denied")
+    cookie = ""
+    login = request(
+        "/api/v1/auth/login",
+        dict(username="admin", password=authority.Web.form(creds["admin"])),
+        network["HTTPS_PORT"],
+    )
+    verify(login[0] == 200 and cookie, "official console login")
+    verify(
+        b"EasyTier" in request("/")[1] and b"/api/" in request("/desk.js")[1],
+        "approval page and script served",
+    )
+    verify(request("/api/decision", {}, origin=False)[0] == 403, "missing origin rejected")
+    verify(
+        request("/api/rotate", {"confirm": "no"})[0] == 400,
+        "rotation requires explicit confirmation",
+    )
+    site_info = get()
+    status, raw = request("/download")
+    verify(
+        status == 200 and hashlib.sha256(raw).hexdigest() == site_info["sha256"],
+        "download authenticated ZIP and checksum",
+    )
+    unpacked = server.dir / "unpacked"
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        assert all(not f.startswith("/") and ".." not in f.split("/") for f in z.namelist())
+        assert not any(
+            f.endswith(
+                (
+                    "client.conf",
+                    ".pem",
+                    ".crt",
+                    ".key",
+                    ".p12",
+                    "server.conf",
+                    "grants.json",
+                    "admin-login.txt",
+                )
+            )
+            for f in z.namelist()
+        )
+        z.extractall(unpacked)
+    base = unpacked / "easytier-control"
+    site = join.site(base / "join.json")
+    verify(
+        all(
+            (base / x).is_file() for x in ["install.cmd", "install.sh", "install.ps1", "join.json"]
+        ),
+        "same bundle for both platforms",
+    )
+    verify(
+        site["grant"] != creds["mgmt_key"] and creds["biz_key"] not in json.dumps(site),
+        "no management or business master secret",
+    )
+    check = sp.run(["bash", "install.sh", "client", "--check"], cwd=base, capture_output=True)
+    verify(check.returncode == 0, "unpacked common installer preflight")
+    with server.net():
+        svc = authority.Web(data)
+        wait(lambda: machine_count(svc) == 1, 30, "admin registration")
+        admin.biz = svc.approve("admin-pc")
+    extra = L.node("reject", 4)
+    x = join.application(site, extra.dir, "same-name")["request"]
+    result = Future()
+
+    def install():
+        try:
+            with patch.object(d.setup, "REPO", base):
+                d.command(user, "client", "--offline", "--label", "same-name")
+            result.set_result("done")
+        except BaseException as e:
+            result.set_exception(e)
+
+    thread = threading.Thread(target=install, daemon=True)
+    with extra.net(), join.temporary_link(site, server.dir / "bin", extra.dir, "10.240.61.240"):
+
+        def req2():
+            try:
+                return join.exchange(site, x, "apply").get("state") == "pending"
+            except OSError:
+                return False
+
+        wait(req2, 35, "pending registration")
+        verify(
+            not extra.tcp(address, desk) and not extra.tcp(address, network["HTTPS_PORT"]),
+            "pending device denied admin ports",
+        )
+        verify(
+            not extra.tcp(address, network["CONFIG_PORT"])
+            and not extra.tcp(address, network["RENEW_PORT"]),
+            "pending device denied control ports",
+        )
+        verify(
+            not extra.ping("10.240.61.2") and not extra.ping(address),
+            "no pending peer reachability",
+        )
+        wrong = dict(x, token="f" * 64)
+        verify(
+            join.exchange(site, wrong, "poll")["state"] == "invalid",
+            "polling another request denied",
+        )
+        verify(
+            join.exchange(site, dict(x, admin=True), "apply")["state"] == "invalid",
+            "self-assigned admin denied",
+        )
+        thread.start()
+
+        def both():
+            if result.done():
+                result.result()
+            rows = get()["rows"]
+            return rows if len(rows) == 2 else None
+
+        rows = wait(both, 55, "two simultaneous applications")
+        verify(
+            len({r["name"] for r in rows}) == 2
+            and len({r["code"] for r in rows}) == 2
+            and all(r["label"] == "same-name" for r in rows),
+            "duplicate names get independent identities",
+        )
+        rejected = next(r for r in rows if r["id"] == x["id"])
+        accepted = next(r for r in rows if r["id"] != x["id"])
+        verify(
+            decision(dict(accepted, code="unknown"), "approve") == 409,
+            "wrong confirmation code denied",
+        )
+        verify(
+            decision(rejected, "reject") == 200
+            and join.exchange(site, x, "poll")["state"] == "rejected",
+            "rejected device obtains no credential",
+        )
+        verify(
+            decision(accepted, "approve") == 200 and decision(accepted, "approve") == 409,
+            "approval once, no duplicate issue",
+        )
+    result.result(timeout=100)
+    thread.join(timeout=5)
+    actual = config.read(user.dir / "data" / "settings.json")
+    verify(
+        not actual["admin"] and not (user.dir / "data" / "admin").exists(),
+        "new identity has no administrator capability",
+    )
+    verify(
+        not (user.dir / "pending.json").exists()
+        and not (data / "exports" / actual["name"] / "client.conf").exists(),
+        "no client.conf handoff and local claim cleaned",
+    )
+    verify(
+        not user.tcp(address, desk) and not user.tcp(address, network["HTTPS_PORT"]),
+        "approved ordinary device cannot open either admin interface",
+    )
+
+    def active():
+        job = next(r for r in get()["rows"] if r["id"] == accepted["id"])
+        return job["state"] == "active"
+
+    wait(active, 45, "automatic business authorization")
+    with server.net():
+        nid = config.read(data / "business.json")["network_id"]
+        members = svc.api("GET", "networks/" + nid + "/members")["members"]
+        verify(len(members) == 2, "business contains admin and the approved machine only")
+        user.biz = next(m["allocated_ipv4"] for m in members if m["device_id"] == actual["device"])
+    wait(lambda: admin.ping(user.biz) and user.ping(admin.biz), 100, "end-to-end business traffic")
+    verify(user.has(user.biz), "one approval to direct business connectivity")
+    first_grant = config.read(data / "bootstrap.json")["grant_id"]
+    verify(request("/api/rotate", {"confirm": "rotate"})[0] == 200, "rotate shared credential")
+    with server.net():
+        grants = d.agent.credentials(server.dir / "bin", "list")["credentials"]
+        verify(
+            first_grant not in {x["credential_id"] for x in grants},
+            "old shared grant revoked in core",
+        )
+    verify(
+        get()["sha256"] != site_info["sha256"] and user.ping(admin.biz),
+        "existing signed device survives shared package change",
+    )
+    verify(not (data / "devices" / rejected["name"]).exists(), "no rejected device material")
+    d.command(server, "withdraw", actual["name"])
+    with server.net():
+        wait(
+            lambda: len(svc.api("GET", "networks/" + nid + "/members")["members"]) == 1,
+            30,
+            "business removal",
+        )
+    wait(lambda: not user.has(user.biz), 60, "withdrawn client loses business interface")
+    time.sleep(7)
+    with server.net():
+        verify(
+            len(svc.api("GET", "networks/" + nid + "/members")["members"]) == 1,
+            "previous approval never re-adds withdrawn member",
+        )
+    note("ONBOARDING OK")
+
+
+def machine_count(web):
+    web.login()
+    return len(web.api("GET", "machines")["machines"])
+
+
+if __name__ == "__main__":
+    d.scenario = run
+    d.main()

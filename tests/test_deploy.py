@@ -75,7 +75,11 @@ class DeployTests(TestCase):
             data.mkdir()
             config.write(data / "control.db", "source")
 
-        stack.enter_context(patch.multiple(setup, verified_release=stage, initial_data=init))
+        stack.enter_context(
+            patch.multiple(
+                setup, verified_release=stage, initial_data=init, write_portal=lambda _: None
+            )
+        )
         self.fail = False
 
         def start():
@@ -100,7 +104,7 @@ class DeployTests(TestCase):
         v = self.parse(self.server)
         self.assertEqual(v["MGMT_IP"], "10.240.61.1")
         self.assertEqual(v["ADMIN_DEVICES"], ["admin-pc"])
-        self.assertEqual(v["DEVICES"], ["office-pc", "linux-01"])
+        self.assertEqual(v["DEVICES"], [])
         self.assertNotIn(11010, [v[k] for k in config.PORT_KEYS])
 
     def test_invalid_templates(self):
@@ -111,8 +115,10 @@ class DeployTests(TestCase):
             ("198.18.0.1", ""),
             ("12120", "11010"),
             ("12110", "12120"),
+            ("12110", "12445"),
+            ("12110", "19444"),
             ("10.240.62.0", "10.240.61.0"),
-            ("admin-pc", "office-pc"),
+            ("admin-pc", "admin-pc,admin-pc"),
             ("admin-pc", "../../fake"),
             ("198.18.0.1", "127.0.0.1"),
         ]:
@@ -128,6 +134,19 @@ class DeployTests(TestCase):
         )
         with self.assertRaises(Problem):
             config.client(path)
+
+    def test_rejected_application_leaves_no_service_or_binaries(self):
+        receipt = self.home / "pending.json"
+        config.save(receipt, {"id": "keep"})
+        signup = {"site": {}, "label": None}
+        with patch.object(
+            setup.join, "acquire", side_effect=setup.join.RegistrationError("expired")
+        ):
+            with self.assertRaises(setup.join.RegistrationError):
+                setup.install_candidate(self.pkg, None, "client", None, False, signup)
+        self.assertFalse(self.svc)
+        self.assertEqual([], list((self.home / "backups").iterdir()))
+        self.assertEqual({"id": "keep"}, config.read(receipt))
 
     def test_first_install_failure_undoes_registration(self):
         self.fail = True

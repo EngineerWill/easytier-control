@@ -8,8 +8,8 @@ if not exist "%ET_SETUP%" (
     pause
     exit /b 1
 )
-if not exist "%~dp0client.conf" (
-    echo Copy the individual client.conf issued by your server next to install.cmd.
+if not exist "%~dp0client.conf" if not exist "%~dp0join.json" (
+    echo Use the complete EasyTier-Join.zip or the administrator bootstrap file.
     pause
     exit /b 1
 )

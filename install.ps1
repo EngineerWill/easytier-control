@@ -4,12 +4,14 @@ param(
     [ValidateSet('client','start','stop','restart','status','update','uninstall','certificate')]
     [Parameter(Position=0)] [string]$Action='client',
     [string]$Config,
+    [string]$DeviceName,
     [switch]$Check,
     [switch]$Offline,
     [switch]$Pause
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
+$autoJoin = (!$Config -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'join.json') -PathType Leaf))
 if (!$Config) { $Config=Join-Path $PSScriptRoot 'client.conf' }
 $target = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'EasyTierControl'
 $archive=Join-Path $PSScriptRoot 'vendor\python\python-3.14.11-embed-amd64.zip'
@@ -67,7 +69,9 @@ $temp=$null
 try {
     if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {throw '请在 Windows x64 上使用 64 位 PowerShell。'}
     if ($Check -and $Action -ne 'client') {throw '-Check 仅用于客户端预检。'}
-    if ($Action -eq 'client' -and !(Test-Path -LiteralPath $Config -PathType Leaf)) {throw '请先把服务器签发给本机的 client.conf 放在 install.cmd 旁。'}
+    if ($Action -eq 'client' -and $autoJoin -and (Test-Path -LiteralPath $Config)) {throw '通用包与专属 client.conf 混在同一目录。请解压到空目录，避免安装错误身份。'}
+    if ($DeviceName -and (!$autoJoin -or $Action -ne 'client')) {throw '-DeviceName 仅适用于通用包客户端申请。'}
+    if ($Action -eq 'client' -and !$autoJoin -and !(Test-Path -LiteralPath $Config -PathType Leaf)) {throw '请使用本站通用包，或准备管理员首台接入文件 client.conf。'}
     if ($Check) {
         $temp=Join-Path ([IO.Path]::GetTempPath()) ('etctl-check-'+[guid]::NewGuid().ToString('N'))
         $pythonDir=$temp
@@ -82,7 +86,8 @@ try {
         Expand-ControlPython $pythonDir
         $params=@('-I','-B','-u','-X','utf8',(Join-Path $PSScriptRoot 'deploy\setup.py'),$Action.ToLowerInvariant())
         if ($Action -eq 'client') {
-            $params+=@('--config',(Get-Item -LiteralPath $Config).FullName)
+            if (!$autoJoin) { $params+=@('--config',(Get-Item -LiteralPath $Config).FullName) }
+            elseif ($DeviceName) { $params+=@('--label',$DeviceName) }
             if ($Check) { $params+='--check' }
         }
         if ($Offline) { $params+='--offline' }
