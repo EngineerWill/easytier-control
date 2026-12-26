@@ -136,9 +136,34 @@ def scenario(L):
         sentinel = socket.socket()
         sentinel.bind(("0.0.0.0", 11010))
         sentinel.listen()
-    start(s)
+    template = s.dir / "server.conf"
+    command(s, "deploy", "--config", str(template), "--offline")
     verify_commands(s, c["MGMT_IP"])
     data = s.dir / "data"
+    admin_archive = data / "exports/admin-pc/EasyTier-Admin-admin-pc.zip"
+    member_archive = s.dir / "downloads/EasyTier-Join.zip"
+    before = (
+        s.jobs["service"].pid,
+        admin_archive.stat().st_ino,
+        config.read(data / "bootstrap.json"),
+    )
+    member_archive.unlink()
+    command(s, "deploy", "--config", str(template), "--offline")
+    verify(
+        before
+        == (
+            s.jobs["service"].pid,
+            admin_archive.stat().st_ino,
+            config.read(data / "bootstrap.json"),
+        )
+        and member_archive.is_file(),
+        "repeat deployment repairs member ZIP without restarting or changing credentials",
+    )
+    command(s, "issue", "spare-admin", "--admin")
+    extra = data / "exports/spare-admin/EasyTier-Admin-spare-admin.zip"
+    verify(extra.is_file(), "new administrator receives a separate ZIP")
+    command(s, "revoke", "spare-admin")
+    verify(not extra.exists() and admin_archive.is_file(), "revocation removes only its own ZIP")
     # A real near-expiry grant triggers the normal client renewal path without changing clocks.
     with patch.object(
         authority, "issue", lambda cli, name, group: renewal.issue(cli, name, group, renewal.WINDOW)
@@ -234,7 +259,12 @@ def scenario(L):
     verify(a.has(result), "address and network retained through update")
     verify_commands(a, a.mgmt, result)
     (s.dir / "local-bin" / "etctl").unlink()
-    command(s, "update", "--offline")
+    (s.dir / "app/source.sha256").unlink()
+    command(s, "deploy", "--config", str(template), "--offline")
+    verify(
+        (s.dir / "app/source.sha256").is_file() and admin_archive.is_file(),
+        "legacy layout upgraded and packages republished",
+    )
     wait(lambda: a.ping(other) and webpage(a, ctx), 60, "after server replacement")
     verify_commands(s, c["MGMT_IP"])
     with s.net():

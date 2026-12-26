@@ -11,6 +11,9 @@ if [[ ! -f "$resources/deploy/setup.py" ]]; then resources="$root/payload"; fi
 if [[ $# -eq 0 && ! -f "$root/deploy/etctl.py" && ( -f "$root/client.conf" || -f "$root/join.json" ) ]]; then
     set -- client
 fi
+if [[ $# -eq 0 && -f "$root/deploy/etctl.py" && -f "$root/server.conf" ]]; then
+    set -- deploy
+fi
 if [[ $# -eq 1 && "$1" == menu ]]; then set --; fi
 if [[ $# -eq 0 ]]; then
     echo '1  部署云服务器        2  安装客户端'
@@ -42,6 +45,7 @@ esac
 check=no
 offline=no
 conf="$root/$1.conf"
+if [[ "$1" == deploy ]]; then conf="$root/server.conf"; fi
 last=''
 for arg in "$@"; do
     if [[ "$last" == --config ]]; then conf=$arg; fi
@@ -54,7 +58,7 @@ for arg in "$@"; do
 done
 if [[ "$check" == no ]]; then
     [[ $EUID -eq 0 ]] || { echo '请使用 sudo bash install.sh 操作' >&2; exit 1; }
-    if [[ "$1" == server || "$1" == client ]]; then
+    if [[ "$1" == server || "$1" == deploy || "$1" == client ]]; then
         [[ -f "$conf" || ( "$1" == client && -f "$root/join.json" ) ]] || { echo "请使用本站通用包，或准备 $conf。" >&2; exit 2; }
         if [[ -f $conf ]] && grep -Eq '^OFFLINE=true[[:space:]]*$' "$conf"; then offline=yes; fi
         [[ -d /run/systemd/system && -c /dev/net/tun && $(uname -m) == x86_64 ]] || { echo '需要 x86_64 Ubuntu、systemd 和 TUN。' >&2; exit 2; }

@@ -121,10 +121,15 @@ def write_app(app):
     shutil.copyfile(REPO / "lab" / "renewal.py", app / "renewal.py")
 
 
-def write_portal(app):
+def server_packager():
     sys.path.insert(0, str(REPO / "tools"))
     import package
 
+    return package
+
+
+def write_portal(app):
+    package = server_packager()
     for name in (
         "desk.py", "admission.py", "local_admin.py", "inventory.py", "etctl.py", "terminal.py",
         "admin_packages.py",
@@ -136,6 +141,7 @@ def write_portal(app):
         shutil.copyfile(HERE / "desk" / name, app / "desk" / name)
     shutil.copyfile(REPO / package.H11, app / "h11.whl")
     package.client_base(app / "join-base.zip")
+    write(app / "source.sha256", package.server_build())
 
 
 def initial_data(data, role, settings):
@@ -465,11 +471,44 @@ def manage(args):
     print(authority.manage_device(HOME, action, args.name, ip=args.ip, admin=args.admin))
 
 
+def check_server_profile(source, conf, original):
+    # A short template may omit previously customized addresses and administrator names.
+    keys = {
+        line.partition("=")[0]
+        for line in source.read_text(encoding="utf-8-sig").splitlines()
+        if line.partition("=")[0] in config.SERVER_FIELDS
+    }
+    changed = sorted(k for k in keys - {"OFFLINE"} if conf[k] != original.get(k))
+    if changed:
+        raise Problem("与本机站点不一致的配置项 " + ", ".join(changed) + "。已保留原配置并停止。")
+
+
+def deploy_existing(args, state, source, conf):
+    check_server_profile(source, conf, state["network"])
+    stamp = HOME / "app" / "source.sha256"
+    if not stamp.is_file() or stamp.read_text() != server_packager().server_build():
+        print("检测到新版部署包，将备份并更新服务，保留原配置、设备和身份。")
+        args.action = "update"
+        args.offline = args.offline or conf["OFFLINE"] or state["network"].get("OFFLINE", False)
+        manage(args)
+        return
+    import local_admin
+
+    print("已安装相同版本，保留配置和身份，检查命令和两类部署包。")
+    if not host.running():
+        start_service()
+    sync_commands("server")
+    local_admin.request(HOME, "packages")
+    sync_admin_packages()
+    show_status()
+
+
 def main():
     ap = argparse.ArgumentParser(description="EasyTier Control 平行部署")
     ap.add_argument(
         "action",
         choices=(
+            "deploy",
             "server",
             "client",
             "start",
@@ -495,6 +534,11 @@ def main():
     ap.add_argument("--ip")
     ap.add_argument("--label", help="通用包申请时显示的设备名称，默认使用电脑名称")
     args = ap.parse_args()
+    one_step = args.action == "deploy"
+    if one_step:
+        if WIN or not (HERE / "etctl.py").is_file():
+            raise Problem("请使用 Ubuntu 服务端部署包。")
+        args.action = "server"
     os.umask(0o077)
     if args.check and args.action not in ("server", "client"):
         raise Problem("预检仅支持 server/client。")
@@ -533,6 +577,14 @@ def main():
             if args.label is not None:
                 raise Problem("专属配置已绑定设备名，不能使用 --label。")
         if args.check:
+            if one_step and host.owned_service():
+                host.assert_home()
+                state = read(HOME / "data/settings.json")
+                if state["role"] != "server":
+                    raise Problem("该机器已安装其他角色。")
+                check_server_profile(source, conf, state["network"])
+                print("已安装站点与所填配置一致。未重新测试已占用的端口或执行部署。")
+                return
             preflight(args.action, conf, False, recheck=True)
             print("仅检查模板、端口和网段。未执行部署，未验证异地连通性。")
             return
@@ -565,6 +617,9 @@ def main():
             state = read(HOME / "data" / "settings.json")
             if state["role"] != args.action:
                 raise Problem("该机器已安装其他角色。")
+            if one_step:
+                deploy_existing(args, state, source, conf)
+                return
             if signup and state["network"]["mgmt_name"] != signup["site"]["network"]:
                 raise Problem("本机已加入其他站点，未提交申请。")
             if not signup and args.action == "client" and state["device"] != conf["device"]:

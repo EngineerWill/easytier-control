@@ -1,4 +1,4 @@
-"""Build allow-listed Ubuntu and Windows trial packages. Never include a device enrollment."""
+"""Build allow-listed release packages. Never include a real device enrollment."""
 
 import argparse
 import hashlib
@@ -19,6 +19,16 @@ import release  # noqa: E402
 PYZIP = "vendor/python/python-3.14.11-embed-amd64.zip"
 PYHASH = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
 PREFIX = "easytier-control/"
+SERVER_NAME = "EasyTier-Server.zip"
+START = """# 填好后，在同一目录运行 sudo bash install.sh
+# 必填：服务器公网 IPv4 或域名，不带协议、端口或空格。
+PUBLIC_HOST=
+# 可选：首次部署的管理员设备名。每台设备会得到独立 ZIP。
+# ADMIN_DEVICES=admin-pc
+# 只使用随包版本时去掉下一行的注释。
+# OFFLINE=true
+# 更多选项见 app/server.conf.example。已有站点保留当前配置和身份。
+"""
 H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
 CLIENT_FILES = [
     "deploy/windows_commands.py",
@@ -71,6 +81,7 @@ def payload(osname, prefill, server=True):
                 "vendor/h11/LICENSE.txt",
                 "vendor/h11/README.md",
                 "tools/package.py",
+                "tools/server-install.sh",
                 "deploy/desk.py",
                 "deploy/admission.py",
                 "deploy/admin_packages.py",
@@ -111,6 +122,48 @@ def payload(osname, prefill, server=True):
     return entries
 
 
+def write_zip_item(archive, name, value):
+    # A timestamp-only change must not invalidate every deployed site ZIP.
+    item = zipfile.ZipInfo(name)
+    item.create_system = 3
+    item.external_attr = (0o100700 if name.endswith(".sh") else 0o100600) << 16
+    item.compress_type = zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED
+    archive.writestr(item, value)
+
+
+def server_build():
+    """Hash only the allow-listed sources, never operator settings or untracked files."""
+    digest = hashlib.sha256()
+    for key, value in sorted(payload("linux", None).items()):
+        digest.update(key.encode() + b"\0" + hashlib.sha256(value).digest())
+    return digest.hexdigest()
+
+
+def server_zip(out, prefill=None):
+    files = payload("linux", prefill)
+    profile = files.pop(PREFIX + "server.conf", START.encode())
+    contents = {
+        "server.conf": profile,
+        "install.sh": files[PREFIX + "tools/server-install.sh"],
+        **{"app/" + k.removeprefix(PREFIX): v for k, v in files.items()},
+    }
+    with tempfile.TemporaryDirectory(dir=out, prefix="stage-") as t:
+        path = Path(t) / SERVER_NAME
+        with zipfile.ZipFile(path, "w") as z:
+            for key, value in contents.items():
+                write_zip_item(z, "EasyTier-Server/" + key, value)
+        with zipfile.ZipFile(path) as z:
+            if len(z.namelist()) != len(contents) or any(
+                z.read("EasyTier-Server/" + k) != data for k, data in contents.items()
+            ):
+                raise ValueError("server ZIP validation failed")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        os.replace(path, out / SERVER_NAME)
+    line = f"{digest}  {SERVER_NAME}"
+    config.write(out / (SERVER_NAME + ".sha256"), line + "\n")
+    return line
+
+
 def client_base(path):
     # No server configuration, site grant, private keys or state files in the base ZIP.
     items = payload("windows", None, server=False)
@@ -125,14 +178,7 @@ def client_base(path):
                 continue
             if relative not in ("install.sh", "install.cmd", "install.ps1"):
                 name = PREFIX + "payload/" + relative
-            # A timestamp-only change must not invalidate every deployed site ZIP.
-            item = zipfile.ZipInfo(name)
-            item.create_system = 3
-            item.external_attr = (0o100700 if name.endswith(".sh") else 0o100600) << 16
-            item.compress_type = (
-                zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED
-            )
-            archive.writestr(item, value)
+            write_zip_item(archive, name, value)
 
 
 def pack(out, osname, prefill=None):
@@ -178,12 +224,17 @@ def pack(out, osname, prefill=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--server-only", action="store_true", help="Build the one-step server ZIP only"
+    )
     parser.add_argument("--prefill", type=Path, help="Validated server.conf for this server only")
     options = parser.parse_args()
     out = ROOT / "dist"
     out.mkdir(exist_ok=True)
     if out.resolve() != out:
         raise ValueError("unexpected dist path")
-    checks = [pack(out, osname, options.prefill) for osname in ("linux", "windows")]
+    checks = [server_zip(out, options.prefill)]
+    if not options.server_only:
+        checks.extend(pack(out, osname, options.prefill) for osname in ("linux", "windows"))
     config.write(out / "SHA256SUMS", "\n".join(checks) + "\n")
     print("\n".join(checks))
