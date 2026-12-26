@@ -96,18 +96,22 @@ sudo install -m 600 -o "$(id -un)" /opt/easytier-control/data/exports/admin-pc/c
 
 完整解压 Windows ZIP，把本机专属的 `client.conf` 放在 `install.cmd` 旁。双击 `install.cmd`，同意管理员权限请求。已内置独立 Python 运行时，无须安装系统 Python。服务名为 `EasyTierControl`，目录为 `%ProgramFiles%\EasyTierControl`。
 
-也可以先在普通 PowerShell 预检，再用管理员 PowerShell 运行安装。
+在解压目录打开普通 PowerShell。先用 `-Check` 检查配置、端口和路由，确认后再安装。查询状态无需携带 `client.conf`。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 client -Check
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 client
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 status
+.\install.cmd client -Check
+.\install.cmd client
+.\install.cmd status
 ```
 
-**仅管理员设备首次使用网页时**，使用登录浏览器的同一 Windows 账号打开管理员 PowerShell，执行下列命令。通过独立可信渠道核对显示的 CA 文件 SHA-256 与服务器输出，完全一致才输入 `TRUST`。此操作将管理员证书与项目私有 CA 导入当前用户的证书库。若不信任服务器，请勿导入。
+首次预检无需提权。本机已有 EasyTierControl 服务时，复检需要读取受保护的安装记录，会弹出 Windows 授权窗口。安装器核对站点、设备和实际进程，只排除本服务正在使用的端口和虚拟网卡自动生成的路由。其他网卡或程序占用仍会报告。预检不改配置、不重启服务，也不会提交申请。
+
+如果当前执行策略允许加载脚本，可直接运行 `.\install.ps1 status` 等同名命令。若 Windows PowerShell 提示禁止运行脚本，请用上面的 `.\install.cmd`，它仅为本次启动指定执行策略。两个入口共用提权逻辑，取消授权会终止操作。交互式安装和新开的管理员窗口会保留结果，按回车关闭。可用 `-Pause` 请求停留，或用 `-NoPause` 关闭退出等待，后者仍需完成 UAC 和操作本身的确认。
+
+**仅管理员设备首次使用网页时**，使用登录浏览器的同一 Windows 账号执行下列命令。请确认授权后显示的账号与浏览器账号一致。通过独立可信渠道核对显示的 CA 文件 SHA-256 与服务器输出，完全一致才输入 `TRUST`。此操作将管理员证书与项目私有 CA 导入当前用户的证书库。若不信任服务器，请勿导入。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 certificate
+.\install.cmd certificate
 ```
 
 重开浏览器，默认访问 [管理网页](https://10.240.61.1:12443)，选择本机的管理员证书并登录。普通设备不要运行证书导入命令。卸载服务不会删除用户已导入的证书，设备退役时须在 Windows 当前用户证书库单独移除对应的管理员证书和 CA。
@@ -147,10 +151,10 @@ Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https:
 
 安装、同一设备重复安装和更新成功后均会检查命令。预检不会注册命令。系统已有同名工具时安装程序会提示并跳过冲突的入口，保留原工具。可以用 `command -v easytier-cli` 或 `Get-Command easytier-cli -All` 检查当前命令指向。找不到入口时，仍可使用第 6 节中的完整路径。
 
-在新版安装包目录可以单独修复命令。Ubuntu 运行 `sudo bash install.sh register-cli` 或选菜单 **11**，Windows 使用管理员 PowerShell 运行以下命令。此操作无需新配置、无需重启服务，也不会更新二进制版本。旧版服务器需按照下一节升级才能启动新管理台。
+在新版安装包目录可以单独修复命令。Ubuntu 运行 `sudo bash install.sh register-cli` 或选菜单 **11**，Windows 在 PowerShell 运行以下命令。此操作无需新配置、无需重启服务，也不会更新二进制版本。旧版服务器需按照下一节升级才能启动新管理台。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 register-cli
+.\install.cmd register-cli
 ```
 
 卸载时只清理本项目创建且能验证归属的入口和本次新增的 Path 项。若命令被替换，安装程序会提示并保留它。
@@ -201,11 +205,11 @@ sudo bash install.sh join-package
 
 1. 管理员在审批页点击「下载安装包」，将 `EasyTier-Join.zip` 和页面显示的 SHA-256 通过可信渠道发给用户。服务器也保留一份 `/opt/easytier-control/downloads/EasyTier-Join.zip`。包在服务器初次部署后生成，来自不同站点的包不能混用。
 2. 用户核对文件摘要。Windows 可运行 `Get-FileHash .\EasyTier-Join.zip -Algorithm SHA256`，Ubuntu 可运行 `sha256sum EasyTier-Join.zip`。完整解压到空目录，确认有 `join.json`，无需编辑配置。
-3. Windows x64 双击 `install.cmd` 并同意系统授权。Ubuntu x86_64 在解压后的 `easytier-control` 目录执行 `sudo bash install.sh client`。如需先做本机预检，可执行 `.\install.ps1 -Check` 或 `bash install.sh client --check`。预检不会发起申请。
+3. Windows x64 双击 `install.cmd` 并同意系统授权。Ubuntu x86_64 在解压后的 `easytier-control` 目录执行 `sudo bash install.sh client`。如需先做本机预检，可执行 `.\install.cmd -Check` 或 `bash install.sh client --check`。预检不会发起申请。
 4. 安装器临时连接受限管理网，显示设备标识和 **8 位核对码**。把核对码通过已知可信渠道告知管理员，保持安装窗口开启。申请默认保留 15 分钟，等待时会定期显示剩余时间。
 5. 管理员在「待审批」核对申请人和核对码，点「批准入网」并确认。拒绝或超时后，设备无法领取独立凭据。怀疑冒名时请拒绝，不要仅依据电脑名称批准。
 
-设备显示名默认取本机名称，可重名。需要自定义时，在管理员 PowerShell 中执行 `.\install.ps1 -DeviceName "仓库电脑"`，或在 Ubuntu 执行 `sudo bash install.sh client --label "仓库电脑"`。最终设备标识带随机后缀，运维命令使用完整标识。
+设备显示名默认取本机名称，可重名。需要自定义时，在 PowerShell 中执行 `.\install.cmd -DeviceName "仓库电脑"`，或在 Ubuntu 执行 `sudo bash install.sh client --label "仓库电脑"`。最终设备标识带随机后缀，运维命令使用完整标识。
 
 ## 6　确认设备已入网
 
@@ -243,13 +247,13 @@ sudo /opt/easytier-control/bin/easytier-cli -p 127.0.0.1:16789 peer
 
 ## 7　维护与退出测试
 
-| 操作 | Ubuntu | Windows 管理员 PowerShell |
+| 操作 | Ubuntu | Windows PowerShell |
 |---|---|---|
-| 状态 | `sudo bash install.sh status` | `.\install.ps1 status` |
-| 停止、启动 | `sudo bash install.sh stop`、`sudo bash install.sh start` | `.\install.ps1 stop`、`.\install.ps1 start` |
-| 更新 | `sudo bash install.sh update` | `.\install.ps1 update` |
-| 原包回退 | `sudo bash install.sh update --offline` | `.\install.ps1 update -Offline` |
-| 卸载 | `sudo bash install.sh uninstall` | `.\install.ps1 uninstall` |
+| 状态 | `sudo bash install.sh status` | `.\install.cmd status` |
+| 停止、启动 | `sudo bash install.sh stop`、`sudo bash install.sh start` | `.\install.cmd stop`、`.\install.cmd start` |
+| 更新 | `sudo bash install.sh update` | `.\install.cmd update` |
+| 原包回退 | `sudo bash install.sh update --offline` | `.\install.cmd update -Offline` |
+| 卸载 | `sudo bash install.sh uninstall` | `.\install.cmd uninstall` |
 
 - 已安装的相同设备再次安装不会替换身份。更新时先停新项目服务并备份旧程序和数据，候选启动失败时尝试恢复，再按策略尝试随附包。若恢复本身失败，程序会停止并给出备份路径。跨版本迁移后的数据库不能保证由旧程序直接读取。升级前另做完整备份。
 - 把示例中的 `office-pc` 替换为实际完整标识。先执行 `sudo bash install.sh withdraw office-pc` 撤销业务访问。设备在线同步后，再执行 `sudo bash install.sh revoke office-pc` 吊销管理凭据。离线缓存可能延迟撤权。丢失或失陷设备还应在业务服务器单独禁用访问。

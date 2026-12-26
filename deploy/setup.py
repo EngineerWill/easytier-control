@@ -142,14 +142,18 @@ def initial_data(data, role, settings):
         authority.init_client(data, settings)
 
 
-def preflight(role, settings, installed):
+def preflight(role, settings, installed, *, recheck=False):
     server = role == "server"
     if WIN and server:
         raise Problem("服务器请使用 Ubuntu x86_64。")
     if not server and settings["grant"]["expiry_unix"] <= time.time():
         raise Problem("凭据已过期，请重新签发。")
     net = settings if server else settings["network"]
-    if not installed:
+    if WIN and recheck and host.owned_service():
+        import windows_preflight
+
+        windows_preflight.check(settings)
+    elif not installed:
         host.route_conflicts(net)
         host.ports(role, net)
     print(
@@ -359,7 +363,7 @@ def show_status():
             )
             print(f"同一浏览器登录后打开设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/")
             if WIN:
-                print("首次登录网页请先核对服务器 CA 摘要，在管理员 PowerShell 运行 .\\install.ps1 certificate。")
+                print("首次登录网页请先核对服务器 CA 摘要，用浏览器所在账号运行 .\\install.cmd certificate。")
         try:
             rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
             print("业务实例已启动，CLI 节点数 " + str(len(rows)))
@@ -487,7 +491,7 @@ def main():
             signup = {"site": info, "label": args.label}
             offline = info["offline"]
             conf = {
-                "network": info["settings"],
+                "network": info["settings"] | {"mgmt_name": info["network"]},
                 "grant": {"expiry_unix": info["expires"]},
                 "name": "自动申请",
                 "ip": "临时地址",
@@ -498,7 +502,7 @@ def main():
             if args.label is not None:
                 raise Problem("专属配置已绑定设备名，不能使用 --label。")
         if args.check:
-            preflight(args.action, conf, False)
+            preflight(args.action, conf, False, recheck=True)
             print("仅检查模板、端口和网段。未执行部署，未验证异地连通性。")
             return
     requirements()

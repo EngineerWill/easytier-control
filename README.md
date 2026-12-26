@@ -42,7 +42,7 @@ Ubuntu 服务器、Ubuntu 客户端和 Windows 客户端安装成功后会自动
 | 官方 CLI 版本 | `sudo easytier-cli --version` | `easytier-cli --version` |
 | 核心程序版本 | `sudo easytier-core --version` | `easytier-core --version` |
 
-已安装的电脑可从新版安装包执行 `sudo bash install.sh register-cli` 或在管理员 PowerShell 运行 `.\install.ps1 register-cli`，无需重启服务。服务器的 `sudo etctl` 管理台需要新版服务端，见[命令和更新说明](docs/deploy.md#系统命令)。
+已安装的电脑可从新版安装包执行 `sudo bash install.sh register-cli` 或在 PowerShell 运行 `.\install.cmd register-cli`，无需重启服务。Windows 入口会在需要时申请管理员权限。服务器的 `sudo etctl` 管理台需要新版服务端，见[命令和更新说明](docs/deploy.md#系统命令)。
 
 ## SSH 终端管理台
 
@@ -137,7 +137,7 @@ py -3 -I -B .\release.py test
 
 如果在网页修改了控制台 `admin` 密码，请在云端执行 `sudo bash install.sh sync-admin` 同步服务端凭据。首次安装无需执行。
 
-系统服务更新请使用 `sudo bash install.sh update` 或 `.\install.ps1 update`。更新前保留程序和数据备份，候选版本启动失败时尝试恢复。手动使用仓库包时分别加 `--offline` 或 `-Offline`。参阅[维护与退出测试](docs/deploy.md)。
+系统服务更新请使用 `sudo bash install.sh update` 或 `.\install.cmd update`。更新前保留程序和数据备份，候选版本启动失败时尝试恢复。手动使用仓库包时分别加 `--offline` 或 `-Offline`。参阅[维护与退出测试](docs/deploy.md)。
 
 以下 `release.py` 命令只操作仓库内运行目录，适合隔离验证。真正注册系统服务请使用前面的安装入口。
 

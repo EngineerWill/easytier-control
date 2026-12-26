@@ -8,10 +8,10 @@ if not exist "%ET_SETUP%" (
     pause
     exit /b 1
 )
-if not exist "%~dp0client.conf" if not exist "%~dp0join.json" (
-    echo Use the complete EasyTier-Join.zip or the administrator bootstrap file.
-    pause
-    exit /b 1
-)
-"%PS_EXE%" -NoLogo -NoProfile -Command "try { $opts = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File ' + [char]34 + $env:ET_SETUP + [char]34 + ' -Action client -Pause'; $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $opts -Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } catch { Write-Host $_.Exception.Message; Read-Host 'Press Enter'; exit 1 }"
+if not "%~1"=="" goto withArgs
+rem Double-click launch. Keep even a script loading error visible.
+"%PS_EXE%" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "try { & $env:ET_SETUP -Pause; exit $LASTEXITCODE } catch { Write-Host $_.Exception.Message; Read-Host 'Press Enter'; exit 1 }"
+exit /b %errorlevel%
+:withArgs
+"%PS_EXE%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ET_SETUP%" %*
 exit /b %errorlevel%

@@ -178,7 +178,6 @@ def unregister():
 
 
 def route_conflicts(network):
-    virtual = [ipaddress.ip_network(network[k]) for k in ("MGMT_CIDR", "BUSINESS_CIDR")]
     if WIN:
         r = check(Path(os.environ["SystemRoot"]) / "System32" / "route.exe", "PRINT", "-4")
         routes = []
@@ -204,6 +203,11 @@ def route_conflicts(network):
             raise Problem("管理接口 etctl0 已存在，请先检查。")
     if r.returncode:
         raise Problem("无法查询本机路由。")
+    check_routes(network, routes)
+
+
+def check_routes(network, routes):
+    virtual = [ipaddress.ip_network(network[k]) for k in ("MGMT_CIDR", "BUSINESS_CIDR")]
     for n in virtual:
         for old in routes:
             if old.prefixlen and old.overlaps(n):
@@ -219,7 +223,7 @@ def intake_ports():
     ]
 
 
-def ports(role, network):
+def ports(role, network, *, owned=()):
     server = role == "server"
     names = ["MGMT", "BIZ"] + (["WEB", "RAW"] if server else ["TUNNEL"])
     checks = [(LOOPBACK[k], socket.SOCK_STREAM, "127.0.0.1" if k != "RAW" else "") for k in names]
@@ -238,7 +242,7 @@ def ports(role, network):
         checks += [
             (network["CLIENT_PORT"], kind, "") for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
         ]
-    check_ports(checks)
+    check_ports([item for item in checks if item[:2] not in owned])
 
 
 def check_ports(checks):
