@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 436" width="1120" height="436" role="img" aria-labelledby="name detail">
+<title id="name">稳定版优先与本地回退</title><desc id="detail">只在隔离验证通过后选择项目内的程序版本</desc>
+<rect width="1120" height="436" rx="18" fill="#fff" stroke="#d3dfeb" stroke-width="2"/>
+<g font-family="'Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','PingFang SC','WenQuanYi Micro Hei',sans-serif">
+<text x="36" y="49" font-size="25" text-anchor="start" fill="#1553a0" font-weight="700">04</text>
+<text x="95" y="49" font-size="28" text-anchor="start" fill="#142b43" font-weight="700">稳定版优先与本地回退</text>
+<text x="1081" y="47" font-size="19" text-anchor="end" fill="#445b73" font-weight="400">只在隔离验证通过后选择项目内的程序版本</text>
+<path d="M36 74H1084" stroke="#d8e2ed" stroke-width="2"/>
+<rect x="36" y="117" width="267" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
+<text x="169.5" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">查询官方稳定版</text>
+<text x="169.5" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">核对平台、版本和摘要</text>
+<rect x="426" y="117" width="267" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
+<text x="559.5" y="162.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">下载并隔离验证</text>
+<text x="559.5" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">检查程序、管理和业务连接</text>
+<rect x="816" y="117" width="267" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
+<text x="949.5" y="162.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">选用稳定版</text>
+<text x="949.5" y="193.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">保留独立版本目录</text>
+<path d="M308 167 H420" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M420 167 L406 160 L406 174 Z" fill="#435f79"/>
+<path d="M698 167 H810" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M810 167 L796 160 L796 174 Z" fill="#435f79"/>
+<text x="756" y="150" font-size="19" text-anchor="middle" fill="#006957" font-weight="400">通过</text>
+<path d="M169 221 V260 H500 V292" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M500 292 L507 278 L493 278 Z" fill="#435f79"/>
+<path d="M593 220 V292" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M593 292 L600 278 L586 278 Z" fill="#435f79"/>
+<text x="348" y="247" font-size="18" text-anchor="middle" fill="#92420a" font-weight="700">不可用、校验或运行失败</text>
+<rect x="426" y="298" width="267" height="100" fill="#fff4e4" stroke="#efbb77" stroke-width="2" rx="13"/>
+<text x="559.5" y="343.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">重试仓库 v2.7.2</text>
+<text x="559.5" y="374.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">核对原包并重新验证</text>
+<path d="M421 348 H309" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M309 348 L323 355 L323 341 Z" fill="#435f79"/>
+<text x="365" y="332" font-size="19" text-anchor="middle" fill="#92420a" font-weight="400">失败</text>
+<rect x="36" y="298" width="267" height="100" fill="#fff4e4" stroke="#efbb77" stroke-width="2" rx="13"/>
+<text x="169.5" y="343.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">停止并报错</text>
+<text x="169.5" y="374.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">不使用未验证的程序</text>
+<path d="M698 348 H810" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M810 348 L796 341 L796 355 Z" fill="#435f79"/>
+<text x="756" y="332" font-size="19" text-anchor="middle" fill="#006957" font-weight="400">通过</text>
+<rect x="816" y="298" width="267" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
+<text x="949.5" y="343.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">选用回退版</text>
+<text x="949.5" y="374.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">保持原系统服务不变</text>
+</g></svg>

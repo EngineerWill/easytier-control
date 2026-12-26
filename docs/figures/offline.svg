@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 433" width="1120" height="433" role="img" aria-labelledby="name detail">
+<title id="name">管理网失联时的撤权过程</title><desc id="detail">优先保留已批准设备的业务可用性</desc>
+<rect width="1120" height="433" rx="18" fill="#fff" stroke="#d3dfeb" stroke-width="2"/>
+<g font-family="'Microsoft YaHei','Noto Sans CJK SC','Noto Sans SC','PingFang SC','WenQuanYi Micro Hei',sans-serif">
+<text x="36" y="49" font-size="25" text-anchor="start" fill="#1553a0" font-weight="700">05</text>
+<text x="95" y="49" font-size="28" text-anchor="start" fill="#142b43" font-weight="700">管理网失联时的撤权过程</text>
+<text x="1081" y="47" font-size="19" text-anchor="end" fill="#445b73" font-weight="400">优先保留已批准设备的业务可用性</text>
+<path d="M36 74H1084" stroke="#d8e2ed" stroke-width="2"/>
+<rect x="36" y="114" width="270" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
+<text x="171.0" y="159.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">管理连接中断</text>
+<text x="171.0" y="190.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">设备暂时收不到变更</text>
+<rect x="426" y="114" width="270" height="100" fill="#fff4e4" stroke="#efbb77" stroke-width="2" rx="13"/>
+<text x="561.0" y="159.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">管理员移除成员</text>
+<text x="561.0" y="190.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">中台保存新的授权状态</text>
+<rect x="816" y="114" width="270" height="100" fill="#fff4e4" stroke="#efbb77" stroke-width="2" rx="13"/>
+<text x="951.0" y="159.0" font-size="23" text-anchor="middle" fill="#92420a" font-weight="700">设备仍可使用缓存</text>
+<text x="951.0" y="190.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">断联期间仍可能通信</text>
+<path d="M311 164 H420" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M420 164 L406 157 L406 171 Z" fill="#435f79"/>
+<path d="M701 164 H810" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M810 164 L796 157 L796 171 Z" fill="#435f79"/>
+<path d="M951 218 V291" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M951 291 L958 277 L944 277 Z" fill="#435f79"/>
+<text x="968" y="258" font-size="18" text-anchor="start" fill="#1553a0" font-weight="700">管理网恢复</text>
+<rect x="816" y="297" width="270" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
+<text x="951.0" y="342.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">重新同步权限</text>
+<text x="951.0" y="373.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">移除业务接口和缓存</text>
+<rect x="426" y="297" width="270" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
+<text x="561.0" y="342.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">业务访问终止</text>
+<text x="561.0" y="373.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">管理凭据仍然独立有效</text>
+<rect x="36" y="297" width="270" height="100" fill="#f5f8fb" stroke="#bdcddb" stroke-width="2" rx="13"/>
+<text x="171.0" y="342.0" font-size="23" text-anchor="middle" fill="#142b43" font-weight="700">设备退役时</text>
+<text x="171.0" y="373.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">另行吊销管理凭据和证书</text>
+<path d="M811 347 H702" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
+<path d="M702 347 L716 354 L716 340 Z" fill="#435f79"/>
+<path d="M421 347 H312" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round" stroke-dasharray="8 6"/>
+<path d="M312 347 L326 354 L326 340 Z" fill="#435f79"/>
+</g></svg>
