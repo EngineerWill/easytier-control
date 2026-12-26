@@ -389,6 +389,9 @@ def show_status():
             print("浏览器信任前请核对 CA SHA-256  " + hashlib.sha256(ca.read_bytes()).hexdigest())
         if (HOME / "app" / "etctl.py").is_file():
             print("管理台  sudo etctl  ·  待审批  sudo etctl queue  ·  检查安装包  sudo etctl packages")
+        build = HOME / "app" / "source.sha256"
+        if build.is_file():
+            print("部署包指纹  " + build.read_text(encoding="ascii").strip()[:12])
         print("Windows 解压后双击 install.cmd，Ubuntu 解压后运行 sudo bash install.sh。")
     else:
         print("设备 " + state["name"] + "  管理 IP " + state["ip"])
@@ -478,7 +481,9 @@ def check_server_profile(source, conf, original):
         for line in source.read_text(encoding="utf-8-sig").splitlines()
         if line.partition("=")[0] in config.SERVER_FIELDS
     }
-    changed = sorted(k for k in keys - {"OFFLINE"} if conf[k] != original.get(k))
+    changed = sorted(
+        k for k in (keys | {"PUBLIC_HOST"}) - {"OFFLINE"} if conf[k] != original.get(k)
+    )
     if changed:
         raise Problem("与本机站点不一致的配置项 " + ", ".join(changed) + "。已保留原配置并停止。")
 

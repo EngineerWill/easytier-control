@@ -78,6 +78,8 @@ function Show-ControlStatus([bool]$Doctor,[bool]$Json) {
             $report.issues+='未发现管理连接，请检查服务器地址、入站端口和设备认证。'
         } elseif ($key -eq 'biz' -and !$net.ip) {
             $report.issues+='尚无业务地址，请等待同步，或在服务器运行 sudo etctl devices 核对授权。'
+        } elseif ($key -eq 'biz' -and !$net.peers) {
+            $report.issues+='已有业务地址，但当前没有在线对端。请检查服务器业务入口和本机网络。'
         } elseif ($key -eq 'biz' -and !$net.ipv4_peers) {
             $report.notes+='暂未发现其他有业务 IP 的设备。无 IP 的中继不计入业务终端。'
         }

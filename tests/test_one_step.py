@@ -1,6 +1,8 @@
 """Exercise ZIP layout and deploy decisions without using any real site data."""
 
 import hashlib
+import os
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -75,3 +77,21 @@ class DeploymentPackage(TestCase):
         with self.assertRaises(config.Problem):
             package.server_zip(self.home, self.profile)
         self.assertFalse((self.home / package.SERVER_NAME).exists())
+
+    def test_compact_launcher_forwards_top_level_conf(self):
+        if os.name != "posix":
+            self.skipTest("Bash launcher")
+        # A stub loader captures arguments only. Never execute the real service installer.
+        wrapper = self.home / "install.sh"
+        wrapper.write_bytes((ROOT / "tools/server-install.sh").read_bytes())
+        (self.home / "app").mkdir()
+        (self.home / "app/install.sh").write_text('printf "%s\\n" "$@"\n')
+        for flags, expected in [
+            ([], ["deploy", "--config", str(self.profile)]),
+            (["--check"], ["deploy", "--config", str(self.profile), "--check"]),
+            (["menu"], ["menu", "--config", str(self.profile)]),
+            (["status"], ["status"]),
+            (["queue", "--json"], ["queue", "--json"]),
+        ]:
+            output = subprocess.check_output(["bash", str(wrapper), *flags], text=True)
+            self.assertEqual(output.splitlines(), expected)

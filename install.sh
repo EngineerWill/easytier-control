@@ -14,7 +14,13 @@ fi
 if [[ $# -eq 0 && -f "$root/deploy/etctl.py" && -f "$root/server.conf" ]]; then
     set -- deploy
 fi
-if [[ $# -eq 1 && "$1" == menu ]]; then set --; fi
+menu_conf=""
+if [[ $# -eq 3 && "$1" == menu && "$2" == --config ]]; then
+    menu_conf=$3
+    set --
+elif [[ $# -eq 1 && "$1" == menu ]]; then
+    set --
+fi
 if [[ $# -eq 0 ]]; then
     echo '1  部署云服务器        2  安装客户端'
     echo '3  查看状态            4  启动'
@@ -23,12 +29,17 @@ if [[ $# -eq 0 ]]; then
     echo '9  卸载并保留备份      0  退出'
     if [[ -f "$root/deploy/etctl.py" ]]; then
         echo '10 终端管理台（申请审批、设备、业务网、通用包）'
+        echo '11 注册或修复系统命令（无需重启服务）'
         echo '12 检查并修复两类客户端安装包'
+    else
+        echo '11 注册或修复系统命令（无需重启服务）'
     fi
-    echo '11 注册或修复系统命令（无需重启服务）'
     read -rp '请选择 ' answer
     case "$answer" in
-        1) set -- server ;; 2) set -- client ;; 3) set -- status ;;
+        1)
+            if [[ -n "$menu_conf" ]]; then set -- deploy --config "$menu_conf"
+            else set -- server; fi ;;
+        2) set -- client ;; 3) set -- status ;;
         4) set -- start ;; 5) set -- stop ;; 6) set -- restart ;;
         7) set -- update ;; 8) set -- update --offline ;; 9) set -- uninstall ;;
         10) set -- tui ;;

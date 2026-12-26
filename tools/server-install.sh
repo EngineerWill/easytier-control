@@ -9,6 +9,7 @@ case "${1-}" in
     ''|--offline|--check) set -- deploy "$@" ;;
 esac
 case "$1" in
+    menu) exec /bin/bash "$loader" menu --config "$root/server.conf" ;;
     deploy|server)
         action=$1
         shift

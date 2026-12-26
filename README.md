@@ -4,32 +4,26 @@
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-**普通用户共用一个安装包，每台设备独立审批。** 管理员在私有审批页下载 `EasyTier-Join.zip`，交给 Windows 或 Ubuntu 用户。新设备会显示核对码。管理员核对后点一次「批准入网」，设备自动换成自己的凭据，常驻管理网，接收业务网配置。新增普通设备无须 SSH 登录服务器，也无须逐台传送 `client.conf`。
-
-第一次部署请看[并行试部署指南](docs/deploy.md)。当前已通过隔离验收，实际云安全组、systemd 开机启动、Windows 服务、Wintun 及跨运营商 NAT 仍需现场验证。
-
-[安装入口](#安装入口) · [两份模板](#两份模板) · [隔离验证](#隔离验证) · [入网审批](#设备从登记到入网) · [凭据续期](#一年期管理凭据) · [升级与回退](#版本选择与回退)
+[快速部署](#安装入口) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
 ## 安装入口
 
-在本项目根目录运行以下命令。先保留原有 SSH 和旧网，云安全组为新网增加 TCP `12120`、TCP/UDP `12110`。不要向公网开放网页、配置或续期端口。
+**只在服务器填一次地址。管理员和普通成员拿到各自的 ZIP 后，都不用再编辑配置。**
 
-### 首次部署云端和管理员设备
+1. 下载 [GitHub Actions](https://github.com/EngineerWill/easytier-control/actions/workflows/build.yml) 最近一次成功构建的 `EasyTier-Server.zip`，核对构建摘要后解压到空目录。进入 `EasyTier-Server`，其中只有安装入口、`server.conf` 和随附的 `app/`。
+2. 将 `server.conf` 中的 `PUBLIC_HOST` 填成服务器公网 IPv4 或域名。其他字段可省略。首次默认管理员标识为 `admin-pc`。放行管理 TCP 12120 和业务 TCP/UDP 12110，网页、配置、续期和 RPC 端口只在内部使用。
+3. 在服务器的 SSH 终端运行 `sudo bash install.sh`。安装器预检后部署服务并打印两类包的路径、CA 摘要及管理入口。已有双网站点会保留身份、成员、网段和数据库。代码变更会触发备份和短暂重启，版本相同则复查安装包。
 
-1. 核对服务器包中的 `server.conf`。Git 副本请先执行 `cp -n server.conf.example server.conf`，填写 `PUBLIC_HOST`。默认首台管理员为 `admin-pc`，`DEVICES=` 留空。
-   ```bash
-   bash install.sh server --check
-   sudo bash install.sh server
-   ```
-   已安装本项目双网服务时，先备份，在新包目录执行 `sudo bash install.sh update`，保留原设备身份和数据库。旧单网继续运行。
-2. **只给指定管理员设备发专属文件。** 从云端安全取回 `/opt/easytier-control/data/exports/admin-pc/client.conf`。将它放在 Windows 管理员安装包的 `install.cmd` 旁，双击安装。需要网页权限时，按[部署指南](docs/deploy.md)核对并导入管理员证书。Ubuntu 管理员使用服务器包中的客户端入口。
-3. 在管理员电脑登录 [EasyTier 控制台](https://10.240.61.1:12443/)，在同一浏览器打开[设备审批页](https://10.240.61.1:12445/)。管理员如需访问业务网，也要单独授权，例如在云端项目目录运行 `sudo bash install.sh approve admin-pc`。
+| 给谁 | 从服务器安全取回 | 解压后的操作 |
+|---|---|---|
+| 指定管理员 | `/opt/easytier-control/data/exports/<设备名>/EasyTier-Admin-<设备名>.zip` | 仅本人使用。Windows 双击 `install.cmd`，Ubuntu 运行 `sudo bash install.sh` |
+| 普通成员 | `/opt/easytier-control/downloads/EasyTier-Join.zip` | 同样方式安装，等待审批。向管理员提供屏幕上的 8 位核对码 |
 
-### 后续新增普通设备
+**管理员包内有私钥，一台设备一个包。** 普通成员包带有限期的申请凭据，可交给本站成员，不要公开。服务器上使用 `sudo etctl packages` 检查并修复两类包。两个包均有同名 `.sha256` 文件。
 
-1. 管理员在审批页下载 `EasyTier-Join.zip`，通过可信渠道分发同一份文件。不要混入管理员的 `client.conf`。
-2. 用户完整解压到空目录，Windows 双击 `install.cmd`，Ubuntu 执行 `sudo bash install.sh client`。保留窗口，向管理员提供核对码。
-3. 管理员核对申请人与屏幕上的 8 位核对码，点击「批准入网」。同名设备会分配不同标识。通过后在「全部记录」查看同步进度，用业务 IP 检查双向通信。
+在服务器运行 `sudo etctl`，按 **1** 审批成员。管理员不需要申请管理权限，如还需要参与业务网，按 **3** 选中设备后按 **A** 授权。Windows 管理员安装完成后可选择配置网页，先与服务器独立核对 CA 摘要，一致且信任时输入 `TRUST`，也可回车跳过。仅用终端管理无需导入浏览器证书。
+
+从 Git 项目部署时，可直接创建只有 `PUBLIC_HOST` 的 `server.conf`，再运行 `sudo bash install.sh`。保留原菜单入口 `sudo bash install.sh menu`。本地构建服务器 ZIP 可执行 `python3 -I -B tools/package.py --server-only`，默认不会加入工作目录里的配置。
 
 ## 安装后的系统命令
 
@@ -42,6 +36,13 @@ Ubuntu 服务器、Ubuntu 客户端和 Windows 客户端安装成功后会自动
 | 官方 CLI 版本 | `sudo easytier-cli --version` | `easytier-cli --version` |
 | 核心程序版本 | `sudo easytier-core --version` | `easytier-core --version` |
 
+Windows 安装还会提供 `easytier-web`、`easytier-web-embed` 和 `etctl`。查看双网建议直接用 `etctl doctor`、`etctl mgmt peer` 和 `etctl biz peer`。原生 `easytier-cli` 保留上游默认 RPC。命令重名时保留原有工具。
+
+- `etctl status`、`etctl doctor --json` 查看本机状态和诊断。也可以在新包或仓库中直接运行 `install.cmd doctor`，不必先升级当前服务。无地址的中继不计入其他业务终端。
+- `etctl start`、`etctl stop`、`etctl restart` 只操作已验证的 EasyTierControl 服务。
+- `install.cmd -Help` 查看双网安装参数。`install.cmd official -Help` 查看独立单网 File、Remote、CLI、版本、目录及代理参数。双网安装不需要额外执行独立模式。
+- 在已授权的 Windows 本机任务中，可让 OpenAI Dot 使用[只读诊断技能](skills/easytier-status/SKILL.md)。它只读取本机服务状态、双网虚拟地址及对端数量，不读凭据。项目不会自动授予 Dot 设备访问权限。
+
 已安装的电脑可从新版安装包执行 `sudo bash install.sh register-cli` 或在 PowerShell 运行 `.\install.cmd register-cli`，无需重启服务。Windows 入口会在需要时申请管理员权限。服务器的 `sudo etctl` 管理台需要新版服务端，见[命令和更新说明](docs/deploy.md#系统命令)。
 
 ## SSH 终端管理台
@@ -53,6 +54,7 @@ Ubuntu 服务器、Ubuntu 客户端和 Windows 客户端安装成功后会自动
 | `sudo bash install.sh queue` | 查通用包的待审批申请、设备标识与核对码 |
 | `sudo bash install.sh queue --all` | 查审批结果和同步进度 |
 | `sudo bash install.sh devices` | 查管理员和普通设备的管理连接、业务授权、实际地址与中继可见性 |
+| `sudo etctl packages` | 检查并修复两类安装包，列出有效管理员包及普通成员包 |
 | `sudo bash install.sh join-package` | 校验通用包并打印本机路径和 SHA-256 |
 
 使用专属 `client.conf` 的管理员不经过待审批队列。按 **3** 进入「设备与业务网」，选中设备后按 **A** 授权或指定业务 IP。使用通用包的新设备在 **1**「待审批」中核对并批准。

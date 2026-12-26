@@ -34,6 +34,7 @@ EasyTier Control · Windows x64
   install.cmd                           自动识别管理员包或普通成员包
   install.cmd -Check                    只检查，不安装
   install.cmd status                    查看本机状态
+  install.cmd doctor [--json]           免提权检查本机双网状态
   install.cmd start / stop / restart    管理双网服务
   install.cmd update [-Offline]         更新（-U / -Update）
   install.cmd uninstall                 卸载并备份（-X / -Uninstall）

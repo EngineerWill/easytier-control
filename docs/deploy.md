@@ -1,19 +1,18 @@
-# EasyTier Control 并行试部署
+# EasyTier Control 部署与维护
 
-目标为 Ubuntu 22.04 / 24.04 x86_64 云服务器，以及 Windows 10/11 x64 或 Ubuntu x86_64 客户端。首次试部署保留原网络、原服务和原端口。所有命令在新包解压后的 `easytier-control` 目录执行。**请勿在上级旧项目目录执行。**
+Ubuntu 22.04 / 24.04 x86_64 云服务器，Windows 10/11 x64 或 Ubuntu x86_64 客户端。保留 SSH 和原服务，解压到新目录。下列命令在对应安装包内执行。
 
 ## 1　选对安装包
 
 | 使用者 | 所需文件 | 启动方式 |
 |---|---|---|
-| Ubuntu 服务器 | `EasyTier-Control-Ubuntu-x64.tar.gz` 和站点的 `server.conf` | 首次执行 `sudo bash install.sh server` |
-| 首台 Windows 管理员 | `EasyTier-Control-Windows-x64.zip` 和本人专属 `client.conf` | 双击 `install.cmd`，按第 4 节导入证书 |
-| 其他管理员 | 按系统使用上面对应的包和另外签发的专属 `client.conf` | 见第 4 节 |
-| 所有普通设备 | 在本站审批页下载同一个 `EasyTier-Join.zip`，自带 `join.json` | Windows 双击 `install.cmd`，Ubuntu 执行 `sudo bash install.sh client` |
+| Ubuntu 服务器 | `EasyTier-Server.zip`，填好 `server.conf` | `sudo bash install.sh` |
+| 每台管理员设备 | 单独的 `EasyTier-Admin-<设备名>.zip`，已含专属 `client.conf` | Windows 双击 `install.cmd`，Ubuntu 运行 `sudo bash install.sh` |
+| 普通成员 | 同一站点的 `EasyTier-Join.zip`，已含 `join.json` | 同样方式安装，等管理员核对并批准 |
 
-**新增普通用户只需第 5、6 节。** 每次完整解压到空目录。通用包不应和任何专属配置混放。
+客户端需完整解压，保留 `payload/`。不要把管理员和普通成员两个包解压到同一目录。两种包在站点部署时生成，GitHub 构建产物只包含服务器程序和空白配置模板。传统平台包和手工专属文件仍可使用。
 
-首次安装前核对服务器包中的 `server.conf`。Git 副本没有预填文件时，复制 `server.conf.example` 为 `server.conf`，填写 `PUBLIC_HOST`、网段及端口。建议保留 `ADMIN_DEVICES=admin-pc` 和空的 `DEVICES=`。多个管理员名称用英文逗号分隔，名称用小写英文字母开头，最多 32 个小写字母、数字或短横线。这里填写的是本项目的标识，和 Windows 登录名无关。只有需要预先逐台签发普通设备专属文件时才填 `DEVICES`。
+首次只填 `PUBLIC_HOST`，不带协议和端口。多个管理员可设 `ADMIN_DEVICES=desk,laptop`，使用英文逗号、小写字母开头，最多 32 个小写字母、数字或短横线。普通成员不必预填。扩展选项见 `app/server.conf.example`。
 
 ## 2　开通新网的公网入口
 
@@ -44,14 +43,14 @@ sudo ufw allow in on etctl0 from 10.240.61.0/24 to 10.240.61.1 port 12443,12445,
 
 ### 首次部署本项目
 
-将 Ubuntu 压缩包上传到服务器，在新的空目录中解压，再进行预检和安装。
+上传 `EasyTier-Server.zip`，在空目录解压并编辑配置，已有预填配置则核对内容。需要预检时可先运行 `sudo bash install.sh --check`。
 
 ```bash
-tar -xzf EasyTier-Control-Ubuntu-x64.tar.gz
-cd easytier-control
-bash install.sh server --check
-sudo bash install.sh server
-sudo bash install.sh status
+python3 -m zipfile -e EasyTier-Server.zip .
+cd EasyTier-Server
+# 在 server.conf 填写 PUBLIC_HOST 后执行
+sudo bash install.sh
+sudo etctl packages
 ```
 
 `--check` 只检查文件、路由与本机端口。实际安装要求 systemd、TUN、Python 3.10+、iproute2、nftables、OpenSSL 和 CA 证书。非离线模式下如缺少依赖会调用 apt。默认先查询最新稳定版。首次对照验收如需固定已测试版本，可用 `sudo bash install.sh server --offline`，系统依赖需已安装。
@@ -60,7 +59,7 @@ sudo bash install.sh status
 
 ### 已经装过本项目双网服务
 
-如果已经有 `easytier-control.service`，先备份 `/opt/easytier-control` 和控制台数据库，保留外部登录通道。本项目的内部端口 `12445` 和 `19444` 在主机防火墙中保留 TCP 和 UDP，服务只监听管理网 TCP。旧版首次升级会在停止服务前检查这两个端口，冲突时保留原服务，先处理端口冲突再升级。按第 2 节检查防火墙。将新版 Ubuntu 包解压到新目录，进入该目录后执行更新。
+如果已经有 `easytier-control.service`，先备份 `/opt/easytier-control` 和控制台数据库，保留外部登录通道。本项目的内部端口 `12445` 和 `19444` 在主机防火墙中保留 TCP 和 UDP，服务只监听管理网 TCP。旧版首次升级会在停止服务前检查这两个端口，冲突时保留原服务，先处理端口冲突再升级。按第 2 节检查防火墙。将新版服务器包解压到新目录。填入同一个 PUBLIC_HOST 后运行一键命令即可。已明确填写且与原站点不同的字段会阻止自动部署，省略的选项继续沿用原值。若只想更新程序而不读新模板，可以直接执行以下命令。
 
 ```bash
 sudo bash install.sh update
@@ -81,7 +80,7 @@ sudo sha256sum /opt/easytier-control/data/pki/ca.crt
 sudo cat /opt/easytier-control/data/admin-login.txt
 ```
 
-- 首台管理员领取 `/opt/easytier-control/data/exports/admin-pc/client.conf`。专属文件含凭据和私钥，只能用于目标设备。
+- 默认首台管理员领取 `/opt/easytier-control/data/exports/admin-pc/EasyTier-Admin-admin-pc.zip`。专属文件含凭据和私钥，只能用于目标设备。
 - 增加另一台管理员设备可在云端运行 `sudo bash install.sh issue admin-backup --admin`，给新设备取对应目录的文件。普通用户无法通过通用包申请成为管理员。
 - 保留手工签发方式，如 `sudo bash install.sh issue linux-01`。手工签发方式需要逐台交付文件并另外批准业务访问。日常增加普通用户无需此步骤。
 
@@ -89,12 +88,12 @@ sudo cat /opt/easytier-control/data/admin-login.txt
 
 ```bash
 mkdir -m 700 "$HOME/et-admin-pc"
-sudo install -m 600 -o "$(id -un)" /opt/easytier-control/data/exports/admin-pc/client.conf "$HOME/et-admin-pc/client.conf"
+sudo install -m 600 -o "$(id -un)" /opt/easytier-control/data/exports/admin-pc/EasyTier-Admin-admin-pc.zip "$HOME/et-admin-pc/EasyTier-Admin-admin-pc.zip"
 ```
 
 ### Windows 管理员
 
-完整解压 Windows ZIP，把本机专属的 `client.conf` 放在 `install.cmd` 旁。双击 `install.cmd`，同意管理员权限请求。已内置独立 Python 运行时，无须安装系统 Python。服务名为 `EasyTierControl`，目录为 `%ProgramFiles%\EasyTierControl`。
+完整解压本机专属管理员 ZIP，双击 `install.cmd`，同意管理员权限请求。安装成功后可按提示核对 CA 并输入 `TRUST` 启用网页，也可回车跳过。已内置独立 Python 运行时，无须安装系统 Python。服务名为 `EasyTierControl`，目录为 `%ProgramFiles%\EasyTierControl`。
 
 在解压目录打开普通 PowerShell。先用 `-Check` 检查配置、端口和路由，确认后再安装。查询状态无需携带 `client.conf`。
 
@@ -118,7 +117,7 @@ sudo install -m 600 -o "$(id -un)" /opt/easytier-control/data/exports/admin-pc/c
 
 ### Ubuntu 管理员
 
-使用同一 Ubuntu 包，放入本机专属的 `client.conf`，明确选择客户端角色。即使目录里存在 `server.conf`，客户端操作也只读取客户端文件。
+解压本机管理员 ZIP，进入 `easytier-control` 目录。脚本会读取随包的专属文件。
 
 ```bash
 chmod 600 client.conf
@@ -136,6 +135,8 @@ sudo bash install.sh status
 如管理员电脑也需要和业务设备互访，待管理端登记后在云端执行 `sudo bash install.sh approve admin-pc`。管理权限和业务网成员资格分别控制。其他手动签发的设备也按实际标识执行此命令。
 
 ## 系统命令
+
+Windows 的 `etctl doctor --json` 提供只读诊断，`etctl mgmt peer` 和 `etctl biz peer` 分别查询两张网，`etctl peer` 默认指向业务网。`etctl start|stop|restart` 仅操作已核实的双网服务。独立单网模式见 `install.cmd official -Help`，详细说明位于完整项目的 `vendor/easytier/windows/README.md` 或客户端包内的 `payload/vendor/easytier/windows/README.md`。
 
 Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https://github.com/EasyTier/EasyTier/blob/main/script/install.sh) 提供的两个原生命令 `easytier-cli` 和 `easytier-core`。本项目继续由 EasyTier Control 服务管理双网进程。无需手动再启动核心或注册另一套服务。
 
@@ -165,14 +166,14 @@ Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https:
 
 旧版请先按第 3 节备份并在新版 Ubuntu 包目录执行 `sudo bash install.sh update`，更新会短暂重启服务。若要沿用随包的 v2.7.2，可以使用 `sudo bash install.sh update --offline`。只替换安装脚本无法启用新版常驻服务的审批接口。客户端无需重装。
 
-在服务器包目录中执行 `sudo bash install.sh tui`，也可在 `sudo bash install.sh` 菜单选 **10**。离开安装包目录后直接执行 `sudo /opt/easytier-control/app/etctl.py`。使用支持 UTF-8 的交互式终端，建议至少 80 列、24 行。通过 SSH 直接运行命令时可使用 `ssh -t` 分配终端。
+在服务器包目录中执行 `sudo bash install.sh tui`，也可在 `sudo bash install.sh menu` 菜单选 **10**。离开安装包目录后直接执行 `sudo /opt/easytier-control/app/etctl.py`。使用支持 UTF-8 的交互式终端，建议至少 80 列、24 行。通过 SSH 直接运行命令时可使用 `ssh -t` 分配终端。
 
 | 页面 | 操作 |
 |---|---|
 | **1 待审批** | 按 ↑↓ 选中设备，向申请人核对 8 位核对码。按 A 批准或 D 拒绝，再输入核对码。批准只签发普通设备身份 |
 | **2 全部记录** | 查看领取和业务网同步状态。前两页每 5 秒刷新，已完成的记录保留 7 天。最近一次申请结果不代表当前业务权限 |
 | **3 设备与业务网** | 按 A 授权或修改 IP，留空则保留原地址或自动分配。W 撤销业务权限，X 吊销管理凭据。按提示输入完整设备标识确认。N 手工签发专属文件，输入 USER 或 ADMIN 选择权限，文件含私钥 |
-| **4 通用安装包** | 查看初始凭据有效期和 SHA-256。按 E 校验并显示路径或另存 ZIP。按 T 并输入 ROTATE 更换接入凭据，旧包及待审批、待领取的申请失效，已完成接入的设备不受影响 |
+| **4 部署包** | 查看成员包有效期和 SHA-256。按 B 检查并修复两类包。按 E 校验并显示路径或另存 ZIP。按 T 并输入 ROTATE 更换接入凭据，旧包及待审批、待领取的申请失效，已完成接入的设备不受影响 |
 
 按 Tab 切换页面，PgUp/PgDn 翻页，**/** 搜索设备标识、显示名、地址或核对码，Esc 取消输入或清除搜索，R 刷新，Q 退出。业务地址由控制台分配，中继可见说明中继节点列表中有该地址。缺少该记录时仍需检查设备网卡与端到端通信。数据源不可用时显示「未知」。未匹配本站身份的业务成员可在 `devices` 输出中核对。
 
@@ -186,6 +187,7 @@ sudo bash install.sh queue --all --search office
 sudo bash install.sh devices --json
 sudo bash install.sh devices --search admin-pc
 sudo bash install.sh join-package
+sudo etctl packages
 ```
 
 以下操作按需单独执行。将示例标识替换为队列中实际的完整设备标识。交互审批会提示输入申请人的核对码，自动化调用可以传入 `--code`。同名设备需逐一核对。若网页已处理该申请，终端会拒绝重复操作。

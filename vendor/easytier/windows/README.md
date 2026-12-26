@@ -21,4 +21,6 @@
 
 ## 参考版本
 
+独立服务设为开机启动，恢复策略仅作用于该服务，失败时分别等待 5 秒和 30 秒再重启。不会修改其他 EasyTier 服务或系统级计划任务。
+
 本目录为项目自行实现的兼容入口。接口依据 [EasyTier v2.7.2 服务安装脚本](https://github.com/EasyTier/EasyTier/blob/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c/script/install.cmd) 和 [官方程序安装脚本](https://github.com/EasyTier/EasyTier/blob/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c/script/install.ps1)。上游程序、许可证及 SHA-256 见 [离线基线](../README.md)。

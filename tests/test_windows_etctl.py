@@ -20,6 +20,10 @@ public class MockCLI {
             var ip = management ? "10.1.0.2" : "10.2.0.1";
             if (!management && Environment.GetEnvironmentVariable("MOCK_OFFLINE") == "yes")
                 return 5;
+            if (!management && Environment.GetEnvironmentVariable("MOCK_OFFLINE") == "alone") {
+                Console.WriteLine("[{\"cost\":\"Local\",\"ipv4\":\"10.2.0.1\"}]");
+                return 0;
+            }
             if (!management && Environment.GetEnvironmentVariable("MOCK_OFFLINE") == "pending") {
                 Console.WriteLine("[{\"cost\":\"Local\"},{\"cost\":\"p2p\",\"ipv4\":\"0.0.0.0\"}]");
                 return 0;
@@ -105,6 +109,10 @@ class WindowsEtctl(unittest.TestCase):
             self.assertIn("中继", data["notes"][0])
 
     def test_failed_rpc_and_stopped_service(self):
+        for out in self.invoke("doctor --json", 1, offline="alone"):
+            data = json.loads(out)
+            self.assertEqual(data["biz"]["peers"], 0)
+            self.assertIn("没有在线对端", data["issues"][0])
         for out in self.invoke("doctor --json", 1, offline="pending"):
             data = json.loads(out)
             self.assertTrue(data["biz"]["reachable"])
