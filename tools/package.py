@@ -109,7 +109,7 @@ def payload(osname, prefill, server=True):
         if p.is_symlink() or p.resolve() != p:
             raise ValueError("unexpected link " + name)
         data = p.read_bytes()
-        if name.endswith((".sh", ".py", ".example", ".md")):
+        if name.endswith((".sh", ".py", ".example", ".md", ".html", ".css", ".js")):
             data = data.replace(b"\r\n", b"\n")
         if name.endswith((".cmd", ".ps1")):
             data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")

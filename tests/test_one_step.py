@@ -45,6 +45,8 @@ class DeploymentPackage(TestCase):
                 ["EasyTier-Server/server.conf"],
             )
             self.assertNotIn(b"\r", z.read("EasyTier-Server/install.sh"))
+            for name in ("index.html", "style.css", "desk.js"):
+                self.assertNotIn(b"\r", z.read("EasyTier-Server/app/deploy/desk/" + name))
         package.client_base(self.home / "test.zip")
         with zipfile.ZipFile(self.home / "test.zip") as z:
             self.assertEqual(
