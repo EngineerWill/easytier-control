@@ -1,4 +1,4 @@
-"""Acceptance test for common installer registration, exclusively in the Linux isolation harness."""
+"""Install both generated client packages, exclusively in the isolated Linux lab."""
 
 # ruff: noqa: E402
 import hashlib
@@ -6,8 +6,8 @@ import http.client
 import io
 import json
 import secrets
-import shutil
 import ssl
+import stat
 import subprocess as sp
 import sys
 import threading
@@ -29,12 +29,91 @@ import local_admin
 from linux import note, verify, wait
 
 
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def unpack_client(bundle, node, profile):
+    """Check both distribution paths before allowing their installers to run."""
+    stage = node.dir / "unpacked"
+    with zipfile.ZipFile(bundle) as archive:
+        names = archive.namelist()
+        prefix = "easytier-control/"
+        verify(
+            len(names) == len(set(names))
+            and all(
+                name.startswith(prefix) and ".." not in name.split("/") and "\\" not in name
+                for name in names
+            ),
+            f"{profile} package paths are unique and contained",
+        )
+        private = (".conf", ".pem", ".crt", ".key", ".p12", ".pfx", ".json", "admin-login.txt")
+        verify(
+            [name for name in names if name.lower().endswith(private)] == [prefix + profile],
+            f"only {profile} is present, no other credentials or server state",
+        )
+        archive.extractall(stage)
+    base = stage / "easytier-control"
+    verify(
+        all((base / name).is_file() for name in ("install.cmd", "install.ps1", "install.sh")),
+        f"{profile} includes Windows and Linux entry points",
+    )
+    check = sp.run(["bash", "install.sh", "client", "--check"], cwd=base, capture_output=True)
+    verify(check.returncode == 0, f"{profile} installer preflight without --config")
+    return base
+
+
+def install_bundle(node, base, *args):
+    # Use the binaries, service modules and enrollment file from this ZIP. Keep
+    # the simulation's service manager, so no process can alter the host's service.
+    with (
+        patch.object(d.setup, "REPO", base),
+        patch.object(d.setup, "HERE", base / "deploy"),
+        patch.object(d.setup.release, "ROOT", base),
+    ):
+        d.command(node, "client", "--offline", *args)
+
+
 def run(L):
-    server, admin, user, network = d.create(L)
+    server, admin, user, _ = d.create(L)
+    # Exercise the minimal one-field deployment, with no manually issued credentials.
+    template = server.dir / "server.conf"
+    config.write(template, f"PUBLIC_HOST={server.addr}\n")
+    network = config.server(template)
     d.start(server)
     data = server.dir / "data"
-    shutil.copyfile(data / "exports" / "admin-pc" / "client.conf", admin.dir / "client.conf")
-    d.start(admin)
+    export = data / "exports" / "admin-pc"
+    admin_zip = export / "EasyTier-Admin-admin-pc.zip"
+    verify(
+        admin_zip.is_file()
+        and stat.S_IMODE(admin_zip.stat().st_mode) == 0o600
+        and (server.dir / "downloads" / "EasyTier-Join.zip").is_file(),
+        "deployment published a private administrator ZIP and a separate member ZIP",
+    )
+    verify(
+        admin_zip.with_suffix(".zip.sha256").read_text(encoding="ascii")
+        == f"{digest(admin_zip)}  {admin_zip.name}\n",
+        "administrator ZIP matches its published checksum",
+    )
+    admin_base = unpack_client(admin_zip, admin, "client.conf")
+    profile = admin_base / "client.conf"
+    enrollment, _ = config.client(profile)
+    verify(
+        enrollment["admin"]
+        and enrollment["name"] == "admin-pc"
+        and profile.read_bytes() == (export / "client.conf").read_bytes(),
+        "administrator package contains the intended signed device identity",
+    )
+    install_bundle(admin, admin_base)
+    verify(
+        config.read(admin.dir / "data" / "settings.json")["device"] == enrollment["device"]
+        and not (admin.dir / "pending.json").exists(),
+        "administrator installed directly from its package without applying for membership",
+    )
     folder = admin.dir / "data" / "admin"
     pem = folder / "demo.pem"
     sp.run(
@@ -152,46 +231,17 @@ def run(L):
         "download authenticated ZIP and checksum",
     )
     exported = local("export")
-    with Path(exported["path"]).open("rb") as stream:
-        verify(
-            hashlib.file_digest(stream, "sha256").hexdigest()
-            == exported["sha256"]
-            == site_info["sha256"],
-            "local export matches the authenticated download",
-        )
-    unpacked = server.dir / "unpacked"
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        assert all(not f.startswith("/") and ".." not in f.split("/") for f in z.namelist())
-        assert not any(
-            f.endswith(
-                (
-                    "client.conf",
-                    ".pem",
-                    ".crt",
-                    ".key",
-                    ".p12",
-                    "server.conf",
-                    "grants.json",
-                    "admin-login.txt",
-                )
-            )
-            for f in z.namelist()
-        )
-        z.extractall(unpacked)
-    base = unpacked / "easytier-control"
-    site = join.site(base / "join.json")
     verify(
-        all(
-            (base / x).is_file() for x in ["install.cmd", "install.sh", "install.ps1", "join.json"]
-        ),
-        "same bundle for both platforms",
+        digest(Path(exported["path"])) == exported["sha256"] == site_info["sha256"],
+        "local export matches the authenticated download",
     )
+    base = unpack_client(io.BytesIO(raw), user, "join.json")
+    del raw
+    site = join.site(base / "join.json")
     verify(
         site["grant"] != creds["mgmt_key"] and creds["biz_key"] not in json.dumps(site),
         "no management or business master secret",
     )
-    check = sp.run(["bash", "install.sh", "client", "--check"], cwd=base, capture_output=True)
-    verify(check.returncode == 0, "unpacked common installer preflight")
     with server.net():
         svc = authority.Web(data)
         wait(lambda: machine_count(svc) == 1, 30, "admin registration")
@@ -208,8 +258,7 @@ def run(L):
 
     def install():
         try:
-            with patch.object(d.setup, "REPO", base):
-                d.command(user, "client", "--offline", "--label", "same-name")
+            install_bundle(user, base, "--label", "same-name")
             result.set_result("done")
         except BaseException as e:
             result.set_exception(e)

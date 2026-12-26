@@ -70,6 +70,19 @@ class AdminCommandTests(TestCase):
             self.assertEqual(prompt.call_count, int(answer is not None))
         return out.getvalue(), err.getvalue()
 
+    def test_packages_checks_both_roles_without_rotating(self):
+        self.request.return_value = {"path": "EasyTier-Join.zip", "sha256": "ab" * 32}
+        admin = self.home / "data/exports/desk/EasyTier-Admin-desk.zip"
+        with (
+            patch.object(etctl.authority, "grant_lock", return_value=nullcontext()),
+            patch("admin_packages.sync", return_value=[admin]) as build,
+        ):
+            output, _ = self.cli("packages")
+        self.request.assert_called_once_with(self.home, "packages")
+        build.assert_called_once_with(self.home)
+        self.assertIn(str(admin), output)
+        self.assertIn("EasyTier-Join.zip", output)
+
     def test_queue_pending_only_search_all_and_json(self):
         self.request.side_effect = lambda *a: copy.deepcopy(self.queue)
         out, _ = self.cli("queue")

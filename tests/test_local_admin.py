@@ -118,6 +118,12 @@ class AdminSocketTests(unittest.IsolatedAsyncioTestCase):
     async def test_export_verifies_published_zip_and_hides_internal_failures(self):
         async with local_admin.listen(self.apps):
             config.write(self.apps.archive, b"package")
+            with patch.object(self.apps, "init_package") as repair:
+                self.assertEqual((await self.call("packages"))["sha256"], self.digest)
+                repair.assert_called_once_with()
+                with self.assertRaises(config.Problem):
+                    await self.call("packages", force="true")
+                repair.assert_called_once_with()
             self.assertEqual(
                 await self.call("export"),
                 dict(path=str(self.apps.archive), sha256=self.digest),

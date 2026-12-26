@@ -340,7 +340,18 @@ def manage_device(home, action, name, *, ip=None, admin=False):
 
     with grant_lock(data):
         if action == "issue":
-            return "已生成专属文件 " + str(enroll(data, cli, name, admin))
+            export = enroll(data, cli, name, admin)
+            if admin and (home / "app" / "admin_packages.py").is_file():
+                import admin_packages
+
+                try:
+                    for path in admin_packages.sync(home):
+                        if path.parent == export.parent:
+                            return f"管理员专属包已生成，仅供该设备使用 {path}"
+                except (OSError, Problem):
+                    pass
+                raise Problem("设备已签发，打包未完成。请执行 sudo etctl packages，请勿重复签发。")
+            return "已生成专属文件 " + str(export)
         if not (folder / "authority.json").is_file():
             raise Problem("设备未登记。通用包申请请在待审批列表处理。")
         web = Web(data)
@@ -366,6 +377,13 @@ def manage_device(home, action, name, *, ip=None, admin=False):
             if any(m["device_id"] == uid for m in web.api("GET", path)["members"]):
                 raise Problem("请先撤销业务权限并确认同步，再吊销管理凭据。")
             Authority(cli, folder / "authority.json").disable()
+            if (home / "app" / "admin_packages.py").is_file():
+                import admin_packages
+
+                try:
+                    admin_packages.sync(home)
+                except (OSError, Problem):
+                    raise Problem("凭据已吊销，清理旧包失败。请执行 sudo etctl packages。") from None
             return "已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。"
         raise Problem("未知设备操作。")
 

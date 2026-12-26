@@ -5,6 +5,10 @@ umask 077
 export ETCTL_INSTALL_PATH="${PATH:-}"
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+if [[ $# -eq 0 && ! -f "$root/deploy/etctl.py" && ( -f "$root/client.conf" || -f "$root/join.json" ) ]]; then
+    set -- client
+fi
+if [[ $# -eq 1 && "$1" == menu ]]; then set --; fi
 if [[ $# -eq 0 ]]; then
     echo '1  部署云服务器        2  安装客户端'
     echo '3  查看状态            4  启动'
@@ -13,6 +17,7 @@ if [[ $# -eq 0 ]]; then
     echo '9  卸载并保留备份      0  退出'
     if [[ -f "$root/deploy/etctl.py" ]]; then
         echo '10 终端管理台（申请审批、设备、业务网、通用包）'
+        echo '12 检查并修复两类客户端安装包'
     fi
     echo '11 注册或修复系统命令（无需重启服务）'
     read -rp '请选择 ' answer
@@ -22,11 +27,12 @@ if [[ $# -eq 0 ]]; then
         7) set -- update ;; 8) set -- update --offline ;; 9) set -- uninstall ;;
         10) set -- tui ;;
         11) set -- register-cli ;;
+        12) set -- packages ;;
         0) exit 0 ;; *) echo '无效选项' >&2; exit 2 ;;
     esac
 fi
 case "$1" in
-    tui|queue|devices|accept|reject|join-package|rotate-join)
+    tui|queue|devices|accept|reject|join-package|rotate-join|packages)
         [[ -f "$root/deploy/etctl.py" ]] || { echo '终端管理台需要 Ubuntu 服务器包。' >&2; exit 2; }
         exec /usr/bin/python3 -I -B -u "$root/deploy/etctl.py" "$@" ;;
 esac

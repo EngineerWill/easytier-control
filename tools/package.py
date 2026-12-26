@@ -73,6 +73,7 @@ def payload(osname, prefill, server=True):
                 "tools/package.py",
                 "deploy/desk.py",
                 "deploy/admission.py",
+                "deploy/admin_packages.py",
                 "deploy/local_admin.py",
                 "deploy/inventory.py",
                 "deploy/etctl.py",

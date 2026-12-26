@@ -34,6 +34,10 @@ def _dispatch(apps, msg):
         return apps.snapshot()
     if action == "export" and len(msg) == 1:
         return apps.verified_package()
+    if action == "packages" and len(msg) == 1:
+        # Reuse a valid grant and keep current approvals. Only rotate on expiry/revocation.
+        apps.init_package()
+        return apps.verified_package()
     if (
         action in ("approve", "reject")
         and set(msg) == {"action", "id", "code"}

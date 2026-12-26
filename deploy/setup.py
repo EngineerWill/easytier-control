@@ -2,6 +2,7 @@
 # ruff: noqa: E402
 
 import argparse
+import hashlib
 import os
 import platform
 import shutil
@@ -124,7 +125,10 @@ def write_portal(app):
     sys.path.insert(0, str(REPO / "tools"))
     import package
 
-    for name in ("desk.py", "admission.py", "local_admin.py", "inventory.py", "etctl.py", "terminal.py"):
+    for name in (
+        "desk.py", "admission.py", "local_admin.py", "inventory.py", "etctl.py", "terminal.py",
+        "admin_packages.py",
+    ):
         shutil.copyfile(HERE / name, app / name)
     (app / "etctl.py").chmod(0o700)
     (app / "desk").mkdir()
@@ -324,7 +328,21 @@ def install(role, settings, offline, existing, signup=None):
         print("本机独立身份已生效。业务网配置会自动同步，请在审批页的全部记录查看进度。")
     print("服务已启动 " + SERVICE + " · " + version)
     sync_commands(role)
+    if role == "server":
+        sync_admin_packages()
     show_status()
+
+
+def sync_admin_packages():
+    # Never roll back a healthy service or issue new credentials on an export failure.
+    import admin_packages
+
+    try:
+        with authority.grant_lock(HOME / "data"):
+            admin_packages.sync(HOME)
+    except (Problem, OSError) as exc:
+        detail = str(exc) if isinstance(exc, Problem) else "请检查导出目录。"
+        raise Problem("服务已启动，专属包未全部生成。" + detail + "处理后执行 sudo etctl packages。") from None
 
 
 def show_status():
@@ -349,12 +367,23 @@ def show_status():
         print(f"管理网页 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}  仅限指定设备")
         print("账号信息仅保存在 " + str(data / "admin-login.txt"))
         print(f"设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/  登录管理网页后打开。")
-        print("普通用户共用安装包 " + str(HOME / "downloads" / "EasyTier-Join.zip"))
-        if (HOME / "app" / "etctl.py").is_file():
-            print("终端管理台  sudo bash install.sh tui  ·  查队列  sudo bash install.sh queue")
-        print("以下为管理员或手动签发的专属文件，内含私钥，不要分发给其他人。")
-        for path in sorted((data / "exports").glob("*/client.conf")):
+        import admin_packages
+
+        member = HOME / "downloads" / "EasyTier-Join.zip"
+        print("\n普通成员共用 · 申请后须审批")
+        print("  " + str(member) if member.is_file() else "  成员包缺失，请执行 sudo etctl packages")
+        print("管理员专属 · 包含私钥，每个 ZIP 仅交给对应设备")
+        private = admin_packages.available(HOME)
+        for path in private:
             print("  " + str(path))
+        if not private:
+            print("  未找到有效管理员包。旧版请先更新，新版可运行 sudo etctl packages 检查。")
+        ca = data / "pki" / "ca.crt"
+        if ca.is_file():
+            print("浏览器信任前请核对 CA SHA-256  " + hashlib.sha256(ca.read_bytes()).hexdigest())
+        if (HOME / "app" / "etctl.py").is_file():
+            print("管理台  sudo etctl  ·  待审批  sudo etctl queue  ·  检查安装包  sudo etctl packages")
+        print("Windows 解压后双击 install.cmd，Ubuntu 解压后运行 sudo bash install.sh。")
     else:
         print("设备 " + state["name"] + "  管理 IP " + state["ip"])
         if state["admin"]:
@@ -363,7 +392,7 @@ def show_status():
             )
             print(f"同一浏览器登录后打开设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/")
             if WIN:
-                print("首次登录网页请先核对服务器 CA 摘要，用浏览器所在账号运行 .\\install.cmd certificate。")
+                print("尚未启用网页时，也可用浏览器所在账号运行 .\\install.cmd certificate。")
         try:
             rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
             print("业务实例已启动，CLI 节点数 " + str(len(rows)))
@@ -542,6 +571,8 @@ def main():
                 raise Problem("已安装服务器的配置与模板不同，不自动覆盖。")
             print("同一节点已安装，保留原配置及凭据。要升级请执行 update。")
             sync_commands(state["role"])
+            if state["role"] == "server" and (HOME / "app" / "admin_packages.py").is_file():
+                sync_admin_packages()
             show_status()
             return
         if (HOME / "data").exists() or (HOME / "app").exists():

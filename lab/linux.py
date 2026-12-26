@@ -17,8 +17,6 @@ import uuid
 import zipfile
 from pathlib import Path
 
-import tomllib
-
 lab = Path(__file__).resolve().parent
 sys.path[:0] = [str(lab), str(lab.parent / "deploy")]
 from renewal import (  # noqa: E402
@@ -88,6 +86,25 @@ def wait(fn, sec=18, reason="condition"):
         if time.monotonic() - t > sec:
             raise TimeoutError(reason)
         time.sleep(0.4)
+
+
+def _set_lab_netns(fd):
+    # Ubuntu 22.04 ships Python 3.10. Only switch the network namespace of this
+    # test thread, after initialize() verified the PID/user/network sandbox.
+    if os.getpid() != 1:
+        raise RuntimeError("Network switching requires the isolated lab")
+    clone_newnet = 0x40000000  # CLONE_NEWNET in linux/sched.h
+    if hasattr(os, "setns"):
+        os.setns(fd, clone_newnet)
+        return
+    import ctypes
+
+    switch = ctypes.CDLL(None, use_errno=True).setns
+    switch.argtypes = (ctypes.c_int, ctypes.c_int)
+    switch.restype = ctypes.c_int
+    if switch(fd, clone_newnet) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 class Lab:
@@ -204,12 +221,15 @@ class Node:
 
     @contextlib.contextmanager
     def net(self):
-        with open("/proc/self/ns/net") as parent, open("/proc/" + self.pid + "/ns/net") as ns:
-            os.setns(ns.fileno(), 0)
+        with (
+            open("/proc/thread-self/ns/net") as parent,
+            open("/proc/" + self.pid + "/ns/net") as ns,
+        ):
+            _set_lab_netns(ns.fileno())
             try:
                 yield
             finally:
-                os.setns(parent.fileno(), 0)
+                _set_lab_netns(parent.fileno())
 
     def tcp(self, ip, port):
         try:
@@ -663,6 +683,8 @@ def rotate_management(s, device, other):
 
 
 def scenario(L):
+    import tomllib
+
     s = L.node("cloud", 1)
     clients = [L.node("admin1", 2), L.node("admin2", 3), L.node("user", 4)]
     a, b, u = clients

@@ -119,6 +119,15 @@ class Console:
             info = local_admin.request(self.home, "export")
             return copy_package(info, destination) if destination else info
 
+    def packages(self):
+        import admin_packages
+
+        with host.mutex():
+            member = local_admin.request(self.home, "packages")
+            with authority.grant_lock(self.home / "data"):
+                admins = admin_packages.sync(self.home)
+            return member, admins
+
     def device(self, action, name, **kwargs):
         with host.mutex():
             if not host.running():
@@ -178,6 +187,7 @@ def main(argv=None):
     )
     commands = parser.add_subparsers(dest="action")
     commands.add_parser("tui", help="交互管理台")
+    commands.add_parser("packages", help="校验并修复管理员专属包和普通成员包")
     for key, title in (("queue", "申请队列"), ("devices", "管理设备与业务成员")):
         cmd = commands.add_parser(key, help=title)
         cmd.add_argument("--search", default="", help="设备标识、显示名、核对码或 IP")
@@ -209,6 +219,14 @@ def main(argv=None):
                 raise Problem("需要 --code 指定核对码。")
             code = input(f"请向申请人核对 {args.name} 的 8 位核对码并输入 ")
         print(console.decide(rows[0], args.action == "accept", code))
+    elif args.action == "packages":
+        member, admins = console.packages()
+        print("普通成员共用包（须审批）", member["path"])
+        print("SHA-256", member["sha256"])
+        for path in admins:
+            print("管理员专属包（仅限本人）", path)
+        if not admins:
+            print("无可用管理员专属包。请检查原始专属配置、有效期和授权。")
     elif args.action == "join-package":
         info = console.package(args.output)
         print(info["sha256"], " ", info["path"])
