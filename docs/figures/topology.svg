@@ -7,17 +7,17 @@
 <text x="1081" y="47" font-size="19" text-anchor="end" fill="#445b73" font-weight="400">管理连接持续在线，业务流量优先直连</text>
 <path d="M36 74H1084" stroke="#d8e2ed" stroke-width="2"/>
 <text x="166" y="118" font-size="21" text-anchor="middle" fill="#445b73" font-weight="700">设备端</text>
-<text x="560" y="118" font-size="21" text-anchor="middle" fill="#1553a0" font-weight="700">管理网  ·  10.100.0.0/24</text>
+<text x="560" y="118" font-size="21" text-anchor="middle" fill="#1553a0" font-weight="700">管理网  ·  10.240.61.0/24</text>
 <text x="953" y="118" font-size="21" text-anchor="middle" fill="#445b73" font-weight="700">云端</text>
 <rect x="36" y="144" width="260" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
 <text x="166.0" y="189.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">管理实例</text>
 <text x="166.0" y="220.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">独立凭据 · 自动重连</text>
 <rect x="423" y="144" width="274" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
 <text x="560.0" y="189.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">管理网入口</text>
-<text x="560.0" y="220.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">11020 · 设备接入</text>
+<text x="560.0" y="220.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">12120 · 设备接入</text>
 <rect x="823" y="144" width="260" height="100" fill="#eff6ff" stroke="#91b9ed" stroke-width="2" rx="13"/>
 <text x="953.0" y="189.0" font-size="23" text-anchor="middle" fill="#1553a0" font-weight="700">控制中台</text>
-<text x="953.0" y="220.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">配置下发 22020</text>
+<text x="953.0" y="220.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">配置下发 22120</text>
 <path d="M301 194 H417" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
 <path d="M417 194 L403 187 L403 201 Z" fill="#435f79"/>
 <path d="M301 194 L315 201 L315 187 Z" fill="#435f79"/>
@@ -26,9 +26,9 @@
 <path d="M702 194 L716 201 L716 187 Z" fill="#435f79"/>
 <text x="359" y="176" font-size="18" text-anchor="middle" fill="#1553a0" font-weight="400">加密</text>
 <text x="760" y="176" font-size="18" text-anchor="middle" fill="#1553a0" font-weight="400">管理内网</text>
-<text x="560" y="289" font-size="20" text-anchor="middle" fill="#445b73" font-weight="400">仅指定管理员可经管理网 HTTPS 443 登录  ·  原始 API 11211 仅本机可见</text>
+<text x="560" y="289" font-size="20" text-anchor="middle" fill="#445b73" font-weight="400">仅指定管理员可经管理网 HTTPS 12443 登录  ·  原始 API 12111 仅本机可见</text>
 <path d="M36 316H1084" stroke="#d8e2ed" stroke-width="2" stroke-dasharray="6 6"/>
-<text x="560" y="358" font-size="21" text-anchor="middle" fill="#006957" font-weight="700">业务网  ·  10.200.0.0/24</text>
+<text x="560" y="358" font-size="21" text-anchor="middle" fill="#006957" font-weight="700">业务网  ·  10.240.62.0/24</text>
 <rect x="36" y="388" width="260" height="100" fill="#e6f8f1" stroke="#70c5ac" stroke-width="2" rx="13"/>
 <text x="166.0" y="433.0" font-size="23" text-anchor="middle" fill="#006957" font-weight="700">设备 A</text>
 <text x="166.0" y="464.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">独立业务实例</text>
@@ -37,7 +37,7 @@
 <text x="560.0" y="464.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">独立业务实例</text>
 <rect x="823" y="388" width="260" height="100" fill="#f5f8fb" stroke="#bdcddb" stroke-width="2" rx="13"/>
 <text x="953.0" y="433.0" font-size="23" text-anchor="middle" fill="#142b43" font-weight="700">业务接入和中继</text>
-<text x="953.0" y="464.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">11010 · 同一云服务器</text>
+<text x="953.0" y="464.0" font-size="19" text-anchor="middle" fill="#445b73" font-weight="400">12110 · 同一云服务器</text>
 <path d="M301 438 H417" fill="none" stroke="#435f79" stroke-width="2.7" stroke-linejoin="round"/>
 <path d="M417 438 L403 431 L403 445 Z" fill="#435f79"/>
 <path d="M301 438 L315 445 L315 431 Z" fill="#435f79"/>
