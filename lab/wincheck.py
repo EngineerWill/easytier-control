@@ -184,6 +184,34 @@ def test(root):
         node(1, dict(ET_CREDENTIAL=ckey))
         wait(lambda: len(et(1, "peer") or []) == 2, "same device credential accepted after restart")
         verify(len(et(3, "peer") or []) == 2, "business network remains available")
+        stop(1)
+        result = et(0, "credential", "revoke", grant["credential_id"])
+        verify(
+            bool(result) and result.get("success") is True, "individual management grant revoked"
+        )
+        node(1, dict(ET_CREDENTIAL=ckey))
+        wait(lambda: bool(et(1, "peer")), "restarted client RPC ready")
+        time.sleep(5)
+        verify(len(et(1, "peer") or []) == 1, "revoked grant cannot reconnect")
+        stop(1)
+        replacement = et(
+            0,
+            "credential",
+            "generate",
+            "--ttl",
+            "3600",
+            "--reusable",
+            "false",
+            "--credential-id",
+            "new-lab-device",
+        )
+        node(1, dict(ET_CREDENTIAL=replacement["credential_secret"]))
+        wait(lambda: len(et(1, "peer") or []) == 2, "replacement credential accepted")
+        verify(
+            len(et(3, "peer") or []) == 2,
+            "separate business pair unaffected by credential rotation",
+        )
+        addresses()
     finally:
         for i in list(ps):
             stop(i)

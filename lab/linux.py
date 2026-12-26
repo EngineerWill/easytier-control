@@ -17,6 +17,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+import tomllib
+
 lab = Path(__file__).resolve().parent
 
 
@@ -206,8 +208,9 @@ class Node:
             return False
 
     def ui(self, method, path, body=None):
-        with self.net():
-            con = http.client.HTTPConnection("127.0.0.1", 11211, timeout=8)
+        # Exercise the same firewall, client certificate and login as the management page.
+        with self.administrator.net():
+            con = http.client.HTTPSConnection(self.mgmt, 443, timeout=10, context=self.admin_tls)
             try:
                 headers = {
                     "Content-Type": "application/json",
@@ -258,6 +261,11 @@ class Node:
             ],
         )
         wait(lambda: self.tcp("127.0.0.1", 11211), 35, "local web")
+
+    def login(self, administrator, files):
+        self.administrator = administrator
+        self.admin_tls = client_context(files, administrator.tag)
+        self.cookie = ""
         # Match the v2.7.2 Web form for this isolated, newly created fixture only.
         self.ui(
             "POST",
@@ -266,7 +274,7 @@ class Node:
                 username="admin", password=hashlib.md5(b"admin", usedforsecurity=False).hexdigest()
             ),
         )
-        note("local Web session ready")
+        note("PASS authenticated API session over the management overlay")
 
     def mgmt_up(self, cred=None):
         cmd = [
@@ -421,10 +429,15 @@ def admin_proxy(s):
     return files
 
 
-def https_get(n, files, cert=None):
+def client_context(files, cert):
     context = ssl.create_default_context(cafile=str(files / "ca.crt"))
     if cert:
         context.load_cert_chain(files / (cert + ".crt"), files / (cert + ".key"))
+    return context
+
+
+def https_get(n, files, cert=None):
+    context = client_context(files, cert)
     with n.net():
         conn = http.client.HTTPSConnection("10.100.0.1", 443, timeout=4, context=context)
         try:
@@ -543,14 +556,14 @@ def approve(s, path, clients):
         verify(c.biz and c.biz.startswith("10.200.0."), c.tag + " approved, assigned " + str(c.biz))
 
 
-def availability(s, cs):
+def availability(cs):
     return all(c.has(c.biz) for c in cs)
 
 
 def peer_link(c, target):
     rows = c.et(15889, "peer")
     for row in rows:
-        if target in str(row.get("ipv4")) or target in str(row.get("cidr")):
+        if target in (str(row.get("ipv4")).split("/")[0], str(row.get("cidr")).split("/")[0]):
             return row.get("cost")
     return "unknown"
 
@@ -587,13 +600,15 @@ def scenario(L):
     verify(not https_get(a, certs), "admin address alone, no client certificate, denied")
     verify(not u.tcp(s.mgmt, 443), "ordinary device blocked at firewall")
     verify(not u.ping(a.mgmt) and not b.ping(u.mgmt), "management clients isolated")
+    s.login(b, certs)
     for c in clients:
         c.business_up()
     wait(lambda: enrolled(s, clients), 30, "all device registrations")
     path = create(s)
     verify(not members(s, path), "registered devices not automatically approved")
     approve(s, path, [a, b])
-    wait(lambda: availability(s, [a, b]), 65, "addresses after approval")
+    wait(lambda: availability([a, b]), 85, "addresses after approval")
+    note("PASS virtual interfaces present after approval")
     verify(
         "10.200.0." not in u.do("ip", "-o", "addr").stdout, "no business address for pending device"
     )
@@ -612,28 +627,33 @@ def scenario(L):
 
     time.sleep(5)
     note("initial path costs", links())
-    import tomllib
-
     sample = tomllib.loads(next((a.dir / "cache").glob("*.toml")).read_text())
     note("initial listeners", sample.get("listeners", []))
     for c in clients:
-        addr = "tcp://" + c.addr + ":21151"
         uri = path + "/" + c.device + "/config"
         settings = s.ui("GET", uri)
         settings.update(
             listener_urls=["tcp://0.0.0.0:21151", "udp://0.0.0.0:21151"],
-            mapped_listeners=[addr],
+            mapped_listeners=[],
             disable_upnp=True,
             disable_ipv6=True,
         )
         s.ui("PUT", uri, {"config": settings})
     wait(lambda: all(c.tcp("127.0.0.1", 21151) for c in clients), 85, "business listeners")
-    time.sleep(8)
-    note("explicit listener costs", links())
+    time.sleep(6)
+    note("listener-only costs (no address mapping)", links())
+    wait(lambda: links() == ["p2p"] * 6, 35, "direct paths in the virtual Ethernet segment")
+    verify(links() == ["p2p"] * 6, "all business pairs report P2P without fixed mappings")
+    sample = tomllib.loads(next((a.dir / "cache").glob("*.toml")).read_text())
+    verify(
+        sample.get("secure_mode", {}).get("enabled") is True,
+        "cached business configuration enables secure mode",
+    )
     verify(all(c.has(c.biz) for c in clients), "automatic IPs stable after config update")
     s.ui("PATCH", path + "/" + u.device, {"virtual_ipv4": "10.200.0.40"})
     u.biz = "10.200.0.40"
     wait(lambda: u.has(u.biz) and b.ping(u.biz), 80, "IP override")
+    verify(u.has(u.biz), "ordinary device uses reserved IP 10.200.0.40")
     verify(
         a.has(a.biz) and b.has(b.biz), "manual IP override leaves both other allocations in place"
     )
@@ -641,20 +661,41 @@ def scenario(L):
         all(list((c.dir / "cache").glob("*.toml")) for c in clients),
         "business config persisted on every device",
     )
+    wait(lambda: links() == ["p2p"] * 6, 35, "P2P after IP override")
     s.stop("web")
     verify(
         not a.tcp(s.mgmt, 22020) and a.ping(b.biz) and b.ping(u.biz),
         "existing traffic during control outage",
     )
+    s.stop("relay")
+    time.sleep(3)
+    verify(
+        all(c.ping(t.biz) for c, t in peers),
+        "six direct paths working with both Web and relay offline",
+    )
+    relay(s)
     a.stop("biz")
     a.stop("mgmt")
+    # Simulate roaming without changing the device ID or either overlay address.
+    a.do("ip", "addr", "del", a.addr + "/24", "dev", "eth0")
+    a.addr = "198.18.0.22"
+    a.do("ip", "addr", "add", a.addr + "/24", "dev", "eth0")
+    a.do("ip", "route", "replace", "default", "via", "198.18.0.254")
     a.mgmt_up(a.grant_secret)
     a.business_up()
+    wait(lambda: a.ping(s.mgmt), 25, "management after changing the underlay address")
     wait(
         lambda: a.has(a.biz) and a.ping(b.biz), 35, "cached business instance after offline restart"
     )
-    verify(u.ping(a.biz), "cached device restarted while Web unavailable")
+    verify(
+        u.ping(a.biz),
+        "cached device restores its IP after changing access network while Web is offline",
+    )
     s.control()
+    s.login(b, certs)
+    verify(
+        https_get(a, certs, a.tag), "second administrator retains dashboard access after roaming"
+    )
     wait(lambda: enrolled(s, clients), 40, "reconnect all devices")
     verify(all(x["online"] for x in members(s, path).values()), "three devices reconnected")
     u.stop("mgmt")
@@ -676,8 +717,8 @@ def scenario(L):
     verify(u.device not in members(s, path), "revocation recorded while client disconnected")
     time.sleep(5)
     note("offline previously authorized device can still exchange traffic:", u.ping(b.biz))
-    u.mgmt_up(u.grant_secret)
     t1 = time.monotonic()
+    u.mgmt_up(u.grant_secret)
     wait(lambda: enrolled(s, clients), 50, "management link reconnected")
     wait(lambda: not u.has(u.biz), 85, "revoked business interface removed upon sync")
     note("revocation sync after reconnect seconds", round(time.monotonic() - t1, 1))
@@ -686,7 +727,30 @@ def scenario(L):
         a.ping(b.biz) and u.tcp(s.mgmt, 22020),
         "unaffected peers online, revoked device can still reach management",
     )
-    note("revoked cache file count", len(list((u.dir / "cache").glob("*.toml"))))
+    verify(
+        not list((u.dir / "cache").glob("*.toml")), "no cached business network left after removal"
+    )
+    # Removing a business membership and revoking the bootstrap credential are independent.
+    u.stop("biz")
+    u.stop("mgmt")
+    result = s.et(15888, "credential", "revoke", u.tag)
+    verify(result.get("success") is True, "management grant revoked independently")
+    u.mgmt_up(u.grant_secret)
+    time.sleep(5)
+    verify(not u.ping(s.mgmt) and not u.tcp(s.mgmt, 22020), "revoked credential cannot reconnect")
+    verify(
+        a.ping(b.biz) and https_get(b, certs, b.tag), "other grants and business traffic unaffected"
+    )
+    u.stop("mgmt")
+    u.grant_secret = s.grant("user-replacement", "ordinary")
+    u.mgmt_up(u.grant_secret)
+    wait(lambda: u.tcp(s.mgmt, 22020), 25, "reissued management credential")
+    u.business_up()
+    wait(lambda: enrolled(s, clients), 35, "device reappears with new management credential")
+    verify(
+        u.device not in members(s, path) and not u.has(u.biz) and not u.tcp(s.mgmt, 443),
+        "reissuing management access grants neither business access nor Web administration",
+    )
     note("OK")
 
 
