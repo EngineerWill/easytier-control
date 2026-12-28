@@ -28,6 +28,7 @@ DIGEST = {
     "windows": "db80fa6721df18cd2a11df9a9ee5061fc39d6ce2ffca005f213eb2b5d9c8bc95",
 }
 LIMIT = 256 * 1024 * 1024
+WINDOWS_LEGACY = ("Packet.dll", "WinDivert64.sys")
 CACHE = ROOT / "cache" / "releases"
 RUNTIME = ROOT / "runtime"
 
@@ -52,8 +53,17 @@ class Package:
         suffix = ".exe" if self.system == "windows" else ""
         names = [name + suffix for name in ("easytier-core", "easytier-cli", "easytier-web-embed")]
         if suffix:
-            names += ["easytier-web.exe", "wintun.dll", "Packet.dll", "WinDivert64.sys"]
+            names += ["easytier-web.exe", "wintun.dll", *WINDOWS_LEGACY]
         return {f"easytier-{self.system}-x86_64/{name}": name for name in names}
+
+    def archive_members(self, z):
+        """Newer Windows releases may omit the entire legacy capture pair."""
+        members = self.members
+        if self.system == "windows" and version(self.tag) > version(BASE):
+            legacy = {path for path, name in members.items() if name in WINDOWS_LEGACY}
+            if legacy.isdisjoint(z.namelist()):
+                return {path: name for path, name in members.items() if path not in legacy}
+        return members
 
 
 def baseline(system):
@@ -136,7 +146,7 @@ def read_archive(pkg, path):
         raise ValueError("archive digest mismatch")
     with ZipFile(io.BytesIO(raw)) as z:
         names = z.namelist()
-        for name in pkg.members:
+        for name in pkg.archive_members(z):
             if names.count(name) != 1 or not 0 < z.getinfo(name).file_size <= LIMIT:
                 raise ValueError("archive layout changed")
         if sum(i.file_size for i in z.infolist()) > 4 * LIMIT or z.testzip() is not None:
@@ -201,10 +211,11 @@ def select_and_run(system, operation, *, offline=False, stop_on=()):
 def matches_install(pkg, raw, target):
     if target.is_symlink() or not target.is_dir():
         return False
-    if set(p.name for p in target.iterdir()) != set(pkg.members.values()):
-        return False
     with ZipFile(io.BytesIO(raw)) as z:
-        for member, name in pkg.members.items():
+        members = pkg.archive_members(z)
+        if set(p.name for p in target.iterdir()) != set(members.values()):
+            return False
+        for member, name in members.items():
             path = target / name
             if (
                 path.is_symlink()
@@ -230,7 +241,7 @@ def prepare(pkg, archive):
         stage = folder / "bin"
         stage.mkdir(mode=0o700)
         with ZipFile(io.BytesIO(raw)) as z:
-            for member, name in pkg.members.items():
+            for member, name in pkg.archive_members(z).items():
                 path = stage / name
                 with z.open(member) as src, path.open("xb") as dest:
                     shutil.copyfileobj(src, dest)

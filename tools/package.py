@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "deploy")]
 import config  # noqa: E402
+import upgrade  # noqa: E402
 
 import release  # noqa: E402
 
@@ -47,6 +48,8 @@ CLIENT_FILES = [
     "lab/wincheck.py",
 ]
 COMMON = [
+    "VERSION",
+    "deploy/upgrade.py",
     "release.py",
     "deploy/join.py",
     "client.conf.example",
@@ -110,7 +113,9 @@ def payload(osname, prefill, server=True):
         if p.is_symlink() or p.resolve() != p:
             raise ValueError("unexpected link " + name)
         data = p.read_bytes()
-        if name.endswith((".sh", ".py", ".example", ".md", ".html", ".css", ".js")):
+        if name == "VERSION" or name.endswith(
+            (".sh", ".py", ".example", ".md", ".html", ".css", ".js")
+        ):
             data = data.replace(b"\r\n", b"\n")
         if name.endswith((".cmd", ".ps1")):
             data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
@@ -165,6 +170,11 @@ def server_zip(out, prefill=None):
             ):
                 raise ValueError("server ZIP validation failed")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if prefill is None:
+            # Exercise the same validation the installed updater runs before staging.
+            upgrade.validate_zip(
+                path, upgrade.Control(upgrade.version(ROOT), digest, path.stat().st_size)
+            )
         os.replace(path, out / SERVER_NAME)
     line = f"{digest}  {SERVER_NAME}"
     config.write(out / (SERVER_NAME + ".sha256"), line + "\n")

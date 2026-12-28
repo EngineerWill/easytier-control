@@ -320,8 +320,12 @@ def install(args, home, opts):
         pkg, source = archive(args, Path(folder))
         raw = release.read_archive(pkg, source)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            files = {filename: z.read(key) for key, filename in pkg.members.items()}
-        for filename in files:
+            files = {filename: z.read(key) for key, filename in pkg.archive_members(z).items()}
+        retired = [
+            name for name in release.WINDOWS_LEGACY
+            if name not in files and name in previous.get("files", {})
+        ]
+        for filename in [*files, *retired]:
             saved = home / filename
             if (
                 saved.is_symlink()
@@ -344,14 +348,15 @@ def install(args, home, opts):
             backup = Path(scratch)
             running = args.update and stop(name)
             try:
-                for filename, data in files.items():
+                for filename in [*files, *retired]:
                     dest = home / filename
                     old = backup / filename
                     if dest.exists():
                         dest.rename(old)
                     replaced.append((dest, old))
-                    with dest.open("xb") as output:
-                        output.write(data)
+                    if filename in files:
+                        with dest.open("xb") as output:
+                            output.write(files[filename])
                 if args.c:
                     if args.c == "file":
                         opts = ["--config-file", str(private_config(home, opts[1]))]

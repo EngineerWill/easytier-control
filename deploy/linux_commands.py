@@ -28,6 +28,7 @@ def _launcher(home, role, name, target, args):
         return (
             template.replace("@BUSINESS@", f"127.0.0.1:{LOOPBACK['BIZ']}")
             .replace("@MANAGEMENT@", f"127.0.0.1:{LOOPBACK['MGMT']}")
+            .replace("@RUNNER@", shlex.quote(str(home / "app/maintenance/deploy/setup.py")))
             .replace("@CLI@", shlex.quote(str(target)))
             .replace("@ADMIN@", shlex.quote(admin))
         ).encode()
@@ -150,7 +151,7 @@ def sync(home: Path, role: str, *, remove=False, directory=BIN, search=None) -> 
     if ready:
         notices.append("系统命令已就绪，请用 sudo 运行 " + "、".join(ready))
     if "etctl" in ready:
-        notices.append("运行 sudo etctl 打开菜单，1 查看业务网，2 查看管理网。")
+        notices.append("运行 sudo etctl 打开菜单，1 业务网，2 管理网，6 更新，7 回退，8 卸载。")
     if (
         ready
         and directory == BIN

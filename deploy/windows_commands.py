@@ -152,6 +152,10 @@ def sync(home: Path, *, remove=False):
     owned = record["files"]
     if not remove:
         paths = entries + os.environ.get("PATH", "").split(";")
+        legacy = ("Packet.dll", "WinDivert64.sys")
+        if not any((home / "bin" / name).exists() for name in legacy):
+            for name in legacy:
+                files["tools/" + name] = False
         for name in wrappers:
             if _conflict(name, paths, folder):
                 files[name + ".cmd"] = False
@@ -212,5 +216,5 @@ def sync(home: Path, *, remove=False):
     if ready:
         notices.append("请重新打开终端使用 " + "、".join(ready))
         if "etctl" in ready:
-            notices.append("输入 etctl 打开中文菜单，1 查看业务网，2 查看管理网。")
+            notices.append("输入 etctl 打开中文菜单，1 业务网，2 管理网，6 更新，7 回退，8 卸载。")
     return notices

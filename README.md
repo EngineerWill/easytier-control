@@ -4,13 +4,13 @@
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-[快速部署](#安装入口) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
+[下载正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
 ## 安装入口
 
 **只在服务器填一次地址。管理员和普通成员拿到各自的 ZIP 后，都不用再编辑配置。**
 
-1. 下载 [GitHub Actions](https://github.com/EngineerWill/easytier-control/actions/workflows/build.yml) 最近一次成功构建的 `EasyTier-Server.zip`，核对构建摘要后解压到空目录。进入 `EasyTier-Server`，其中只有安装入口、`server.conf` 和随附的 `app/`。
+1. 下载 [EasyTier-Server.zip](https://github.com/EngineerWill/easytier-control/releases/latest/download/EasyTier-Server.zip) 和 [SHA-256 校验文件](https://github.com/EngineerWill/easytier-control/releases/latest/download/EasyTier-Server.zip.sha256)。在 Ubuntu 上执行 `sha256sum -c EasyTier-Server.zip.sha256`，通过后解压到空目录并进入 `EasyTier-Server`。公开包只有程序和空白配置，不含设备身份。
 2. 将 `server.conf` 中的 `PUBLIC_HOST` 填成服务器公网 IPv4 或域名。其他字段可省略。首次默认管理员标识为 `admin-pc`。放行管理 TCP 12120 和业务 TCP/UDP 12110，网页、配置、续期和 RPC 端口只在内部使用。
 3. 在服务器的 SSH 终端运行 `sudo bash install.sh`。安装器预检后部署服务并打印两类包的路径、CA 摘要及管理入口。已有双网站点会保留身份、成员、网段和数据库。代码变更会触发备份和短暂重启，版本相同则复查安装包。
 
@@ -30,16 +30,21 @@
 **Ubuntu 输入 `sudo etctl`，Windows 在新终端输入 `etctl`。** 输入数字并回车，查询后可以继续选择。
 
 ```text
-EasyTier Control · 节点查询
+EasyTier Control · 本机管理
   1  业务网节点
   2  管理网节点
   3  服务器管理台（审批、设备、安装包）
+  4  查看运行状态
+  5  重启本机服务
+  6  检查更新并升级
+  7  回退版本
+  8  卸载本机服务并保留备份
   0  退出
 ```
 
 第 **3** 项仅在已安装管理台的 Ubuntu 服务器显示。普通电脑通常选 **1** 看对端业务 IP 和通信路径。选 **2** 查看当前管理连接。节点列表只显示本机可见的节点，完整登记记录由服务器管理台提供。
 
-**已安装的机器** 从新版安装包目录执行一次命令即可更新入口，无需重新入网或重启服务。Ubuntu 运行 `sudo bash install.sh register-cli`。Windows 在 PowerShell 运行 `.\install.cmd register-cli`，然后重新打开终端。Ubuntu Bash 加载 `bash-completion` 后，可在 `sudo et-mg` 后按 Tab 补全为 `sudo et-mgmt`。详见[补全和修复方法](docs/deploy.md#系统命令)。
+**已有安装第一次启用菜单升级**，在每台机器上解压新版公开包，进入 `EasyTier-Server` 目录。Ubuntu 运行 `sudo bash install.sh register-cli`，Windows 在 PowerShell 运行 `.\app\install.cmd register-cli`。随后重新打开终端，启动 `etctl` 菜单并按 **6**。仅注册命令不会切换版本或重启服务。此后可以删除解压目录，直接通过菜单维护。详见[命令补全与修复](docs/deploy.md#系统命令)。
 
 ## 安装后的系统命令
 
@@ -54,7 +59,7 @@ EasyTier Control · 节点查询
 
 Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状态。`install.cmd doctor` 可在新版包中运行。若提示缺少命令工具，请先执行上面的 `register-cli`。不带业务 IP 的中继不计入其他业务终端。
 
-- `etctl start`、`etctl stop`、`etctl restart` 仅在 Windows 管理本项目服务。
+- Windows 支持 `etctl start` 和 `etctl stop`。两端都支持 `etctl restart`，Ubuntu 前面加 `sudo`。
 - `install.cmd -Help` 查看双网安装参数。独立单网模式参考 [Windows 独立模式](vendor/easytier/windows/README.md)。
 - 已授权的 Windows 本机任务可使用 [Dot 只读诊断技能](skills/easytier-status/SKILL.md)，项目不会自动授予设备访问权限。
 
@@ -97,7 +102,7 @@ Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状
 - **先有独立的管理连接，再接收业务配置。** 如果登录中台本身就依赖业务网，业务网地址配错后，管理员可能失去修复通道。管理实例使用本地凭据启动，业务实例只接收已批准的网络配置。
 - **分别控制设备、管理员和业务权限。** 管理凭据和业务网成员资格分别核验。管理网页额外检查来源、管理员证书和登录会话。通用凭据仅能提交和查询接入申请，审批与配置服务分别验证权限。
 - **中台负责配置，终端负责传输。** 中台无需转发日常文件流量。业务实例单独缓存配置，已获批设备在中台故障时仍有机会恢复连接。
-- **先验证再替换。** 换发凭据时先测试新凭据，升级程序时先隔离验证新版本。失败时保留仍然可用的旧凭据，或重试已验证的离线程序包。
+- **先验证再替换。** 换发凭据时先测试新凭据，升级前核对来源和 SHA-256，切换后检查服务状态。失败时保留仍然可用的旧凭据，或重试已验证的离线程序包。
 
 ## 隔离验证
 
@@ -152,7 +157,19 @@ py -3 -I -B .\release.py test
 
 如果在网页修改了控制台 `admin` 密码，请在云端执行 `sudo bash install.sh sync-admin` 同步服务端凭据。首次安装无需执行。
 
-系统服务更新请使用 `sudo bash install.sh update` 或 `.\install.cmd update`。更新前保留程序和数据备份，候选版本启动失败时尝试恢复。手动使用仓库包时分别加 `--offline` 或 `-Offline`。参阅[维护与退出测试](docs/deploy.md)。
+**按需检查，每台设备独立升级。** 菜单第 **6** 项分别检查 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方核心](https://github.com/EasyTier/EasyTier/releases/latest) 的正式版。无需登录 GitHub，不会自动更新其他设备。建议先升级服务器并验证，再分批升级客户端。保留独立的 SSH 或云控制台连接。
+
+| 操作 | Ubuntu 服务器或客户端 | Windows 客户端 |
+|---|---|---|
+| 只查版本，不下载 | `sudo etctl check-update` | `etctl check-update` |
+| 检查并升级 | `sudo etctl update` | `etctl update` |
+| 回退程序 | `sudo etctl rollback` | `etctl rollback` |
+| 卸载本机服务 | `sudo etctl uninstall` | `etctl uninstall` |
+
+- **升级** 在显示本机和目标版本后输入 `UPDATE`。校验通过后备份并短暂重启本机服务。没有新版本时不下载、不重启。新版本启动失败会尝试恢复升级前的程序与数据。
+- **回退** 输入 `ROLLBACK` 后恢复上一版程序，保留当前配置和授权记录。没有上一版且核心较新时可回退到已校验的随包核心。跨版本数据库可能不兼容，操作前请单独备份。
+- **卸载** 输入 `DELETE` 确认。会保留含私钥的受保护备份。设备退役还应在服务器撤销业务权限及管理凭据。
+- Windows 维护操作会按需弹出系统授权。断网、下载失败、维护入口损坏时可用[安装包维护命令](docs/deploy.md)。
 
 以下 `release.py` 命令只操作仓库内运行目录，适合隔离验证。真正注册系统服务请使用前面的安装入口。
 

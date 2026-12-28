@@ -79,7 +79,11 @@ class DeployTests(TestCase):
 
         stack.enter_context(
             patch.multiple(
-                setup, verified_release=stage, initial_data=init, write_portal=lambda _: None
+                setup,
+                verified_release=stage,
+                initial_data=init,
+                write_portal=lambda _: None,
+                keep_baseline=lambda _: None,
             )
         )
         self.fail = False
@@ -119,8 +123,12 @@ class DeployTests(TestCase):
         self.assertEqual(set(config.SERVER_DEFAULTS) | {"PUBLIC_HOST"}, config.SERVER_FIELDS)
 
     def test_minimal_server_keeps_validation_and_client_is_strict(self):
-        for bad in ("", "PUBLIC_HOST=", "PUBLIC_HOST=198.18.0.1\nADMIN_DEVICES=",
-                    "PUBLIC_HOST=198.18.0.1\nOFFLINE=true\nOFFLINE=false"):
+        for bad in (
+            "",
+            "PUBLIC_HOST=",
+            "PUBLIC_HOST=198.18.0.1\nADMIN_DEVICES=",
+            "PUBLIC_HOST=198.18.0.1\nOFFLINE=true\nOFFLINE=false",
+        ):
             with self.subTest(bad=bad), self.assertRaises(Problem):
                 self.parse(bad)
         path = self.folder / "client.conf"
@@ -251,6 +259,80 @@ class DeployTests(TestCase):
         with self.assertRaises(Problem):
             setup.guarded_move(bad, self.home / "outside")
         self.assertTrue(bad.exists())
+
+    def do_rollback(self, reply="ROLLBACK"):
+        with (
+            patch.object(setup, "check_upgrade"),
+            patch.object(setup, "finish_install"),
+            patch("builtins.input", return_value=reply),
+        ):
+            setup.rollback({"role": "server"})
+
+    def test_rollback_keeps_current_identity_database_and_new_revocations(self):
+        self.install("v2.7.2")
+        self.install(self.pkg.tag, True)
+        data = self.home / "data"
+        config.write(data / "control.db", "current revocations")
+        config.write(data / "lease.json", "current identity")
+        self.do_rollback("")
+        self.assertEqual(config.read(self.home / "version.json")["version"], self.pkg.tag)
+        self.do_rollback()
+        self.assertEqual((self.home / "bin/version").read_text(), "v2.7.2")
+        self.assertTrue((self.home / "app/maintenance/deploy/setup.py").exists())
+        self.assertTrue(self.up)
+        self.assertEqual((data / "control.db").read_text(), "current revocations")
+        self.assertEqual((data / "lease.json").read_text(), "current identity")
+        self.assertNotIn("previous", config.read(self.home / "version.json"))
+
+    def test_tampered_backup_does_not_stop_service(self):
+        self.install("v2.7.2")
+        self.install(self.pkg.tag, True)
+        meta = config.read(self.home / "version.json")
+        backup = self.home / "backups" / meta["previous"]["folder"]
+        config.write(backup / "app/agent.py", "changed after upgrade")
+        with (
+            patch.object(platform_ops, "stop") as stop,
+            self.assertRaisesRegex(Problem, "校验失败"),
+        ):
+            self.do_rollback()
+        stop.assert_not_called()
+        self.assertTrue(self.up)
+        self.assertEqual(config.read(self.home / "version.json"), meta)
+
+    def test_failed_manual_rollback_restores_newer_service(self):
+        self.install(self.pkg.tag)
+        self.install("v10.0.0", True)
+        self.fail = True
+        with self.assertRaises(Problem):
+            self.do_rollback()
+        self.assertEqual(config.read(self.home / "version.json")["version"], "v10.0.0")
+        self.assertEqual((self.home / "data/control.db").read_text(), "source")
+        self.assertTrue(self.up)
+
+    def test_no_previous_uses_verified_offline_baseline_only(self):
+        self.install(self.pkg.tag)
+        with patch.object(
+            setup.release, "request", side_effect=AssertionError("network forbidden")
+        ):
+            self.do_rollback()
+        self.assertEqual(config.read(self.home / "version.json")["version"], "v2.7.2")
+        with patch.object(platform_ops, "stop") as stop:
+            self.do_rollback()
+            stop.assert_not_called()
+
+    def test_uninstall_needs_explicit_confirmation_and_preserves_private_backup(self):
+        self.install("v2.7.2")
+        args = SimpleNamespace(action="uninstall", yes=False)
+        config.save(self.home / "data/settings.json", {"role": "server"})
+        with patch("builtins.input", return_value="no"), self.assertRaisesRegex(Problem, "取消"):
+            setup.manage(args)
+        self.assertTrue(self.up)
+        with patch("builtins.input", return_value="DELETE"), patch.object(setup, "sync_commands"):
+            setup.manage(args)
+        self.assertFalse(self.svc)
+        backups = list((self.home / "backups").glob("uninstalled-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "data/control.db").read_text(), "source")
 
     def test_upgrade_checks_new_listeners_before_stopping_the_server(self):
         self.install("v2.7.2")

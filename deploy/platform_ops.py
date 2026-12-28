@@ -74,7 +74,7 @@ def assert_home():
         marker = HOME / ".owner"
         if not marker.is_file() or marker.is_symlink() or marker.read_text() != VERSION:
             raise Problem("安装目录已存在且不属于本项目。")
-        for name in ("data", "app", "bin", "backups", "python"):
+        for name in ("data", "app", "bin", "backups", "python", "downloads", "version.json"):
             path = HOME / name
             if path.is_symlink() or path.resolve() != path:
                 raise Problem("安装目录中存在重定向路径。")

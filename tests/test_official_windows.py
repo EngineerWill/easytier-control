@@ -130,6 +130,46 @@ class StandaloneTests(unittest.TestCase):
             self.assertTrue((home / "protected.toml").is_file())
             path.assert_not_called()
 
+    def test_core_without_capture_pair_preserves_foreign_files_and_rolls_back(self):
+        home = self.programs / "binary-test"
+        args = app.parse(["-Version", "stable", "-InstallDir", str(home), "-Offline"])
+        old = app.release.baseline("windows")
+        new = app.release.Package("windows", "v3.0.0", "a" * 64)
+
+        def payload(package):
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw, "w") as z:
+                for name, filename in package.members.items():
+                    if package == new and filename in app.release.WINDOWS_LEGACY:
+                        continue
+                    z.writestr(name, b"fixture")
+            return raw.getvalue()
+
+        with (
+            patch.object(app, "register_path") as register,
+            patch.object(app, "archive", return_value=(old, None)) as select,
+            patch.object(app.release, "read_archive", return_value=payload(old)) as raw,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app.install(args, home, [])
+            select.return_value = (new, None)
+            raw.return_value = payload(new)
+            driver = home / "WinDivert64.sys"
+            driver.write_bytes(b"foreign")
+            with self.assertRaises(app.Problem):
+                app.install(args, home, [])
+            self.assertEqual(driver.read_bytes(), b"foreign")
+            driver.write_bytes(b"fixture")
+            register.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                app.install(args, home, [])
+            self.assertEqual(driver.read_bytes(), b"fixture")
+            register.side_effect = None
+            app.install(args, home, [])
+            self.assertFalse(driver.exists())
+            self.assertFalse((home / "Packet.dll").exists())
+            self.assertTrue((home / "wintun.dll").exists())
+
     def test_binary_only_offline_paths_and_rollback(self):
         home = self.programs / "Independent tools"
         args = app.parse(["-Version", "stable", "-InstallDir", str(home), "-Offline"])

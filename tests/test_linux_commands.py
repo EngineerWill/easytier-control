@@ -75,6 +75,39 @@ class LinuxCommandTests(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [])
         self.assertTrue(self.cli.is_file())
 
+    def test_maintenance_only_dispatches_supported_actions(self):
+        self.sync("client")
+        runner = self.home / "app/maintenance/deploy/setup.py"
+        config.write(runner, "import sys\nprint('MAINT', *sys.argv[1:])\n")
+        ctl = self.directory / "etctl"
+        for command, action in (
+            ("status", "status"),
+            ("restart", "restart"),
+            ("check-update", "check-update"),
+            ("update", "online-update"),
+            ("rollback", "rollback"),
+            ("uninstall", "uninstall"),
+        ):
+            result = subprocess.run([ctl, command], check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), "MAINT " + action)
+        for command in ("update", "rollback", "uninstall"):
+            self.assertEqual(
+                subprocess.run([ctl, command, "--yes"], capture_output=True).returncode, 2
+            )
+        if shutil.which("script"):
+            for digit, action in [("6", "online-update"), ("7", "rollback"), ("8", "uninstall")]:
+                result = subprocess.run(
+                    ["script", "-qec", shlex.quote(str(ctl)), "/dev/null"],
+                    input="4\n5\nno\n" + digit + "\n",
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+                self.assertIn("MAINT status", result.stdout)
+                self.assertNotIn("MAINT restart", result.stdout)
+                self.assertIn("MAINT " + action, result.stdout)
+
     def test_client_and_old_server(self):
         self.sync("client")
         ctl = self.directory / "etctl"

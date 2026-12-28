@@ -41,6 +41,16 @@ class WindowsCommandsTests(TestCase):
         stack.enter_context(patch.object(commands, "_machine_path", machine))
         self.acl = stack.enter_context(patch.object(commands, "_allow_execution"))
 
+    def test_new_core_without_capture_driver_retires_only_managed_copies(self):
+        commands.sync(self.home)
+        for name in ("WinDivert64.sys", "Packet.dll"):
+            (self.bin / name).unlink()
+        commands.sync(self.home)
+        for name in ("WinDivert64.sys", "Packet.dll"):
+            self.assertFalse((self.folder / "tools" / name).exists())
+        self.assertTrue((self.folder / "tools/wintun.dll").exists())
+        self.assertTrue((self.folder / "etctl.cmd").is_file())
+
     def test_install_update_repair_remove(self):
         commands.sync(self.home)
         self.acl.assert_called_once_with(self.folder)
@@ -54,7 +64,9 @@ class WindowsCommandsTests(TestCase):
         for name in ("easytier-web", "easytier-web-embed"):
             self.assertIn(name + ".exe", (self.folder / (name + ".cmd")).read_text())
         self.assertIn("windows_etctl.ps1", (self.folder / "etctl.cmd").read_text())
-        self.assertTrue((self.folder / "windows_etctl.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertTrue(
+            (self.folder / "windows_etctl.ps1").read_bytes().startswith(b"\xef\xbb\xbf")
+        )
         (self.bin / "easytier-cli.exe").write_bytes(b"upgrade")
         (self.folder / "et-biz.cmd").unlink()
         commands.sync(self.home)

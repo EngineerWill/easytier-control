@@ -88,14 +88,15 @@ class WindowsEtctl(unittest.TestCase):
                     SERVICE + extra + r"& .\windows_etctl.ps1 " + args + "; exit $LASTEXITCODE",
                 ],
                 cwd=self.path,
-                input=keys,
+                # A real keyboard never sends a UTF-8 BOM before the first menu selection.
+                input=keys.encode("ascii"),
                 capture_output=True,
                 timeout=20,
-                encoding="utf-8-sig",
                 env=dict(self.env, MOCK_STATUS=status, MOCK_OFFLINE=offline),
             )
-            self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
-            yield proc.stdout + proc.stderr
+            output = proc.stdout.decode("utf-8-sig") + proc.stderr.decode("utf-8-sig")
+            self.assertEqual(proc.returncode, code, output)
+            yield output
 
     def test_default_menu_dispatches_both_queries_without_elevation(self):
         for out in self.invoke("", keys="invalid\n1\n2\n0\n"):
@@ -106,6 +107,15 @@ class WindowsEtctl(unittest.TestCase):
             self.assertNotIn("服务器管理台", out)
             # The mock CLI exits with 17. The menu must remain available after failure.
             self.assertIn("节点查询失败", out)
+
+    def test_menu_dispatches_maintenance_only_to_owned_service(self):
+        for key in ("6", "7", "8"):
+            for out in self.invoke("", 1, keys=key + "\n"):
+                self.assertIn("同名服务", out)
+                self.assertNotIn("unexpected elevation", out)
+        for out in self.invoke("", keys="4\n5\nno\n0\n"):
+            self.assertIn("Running", out)
+            self.assertIn("RESTART", out)
 
     def test_doctor_reports_missing_cli_before_rpc(self):
         for out in self.invoke("doctor --json", 1, extra="function Test-Path { $false }\n"):
@@ -162,5 +172,10 @@ class WindowsEtctl(unittest.TestCase):
             self.assertIn("同名服务", out)
         for out in self.invoke("stop OtherService", 1):
             self.assertIn("不接受其他参数", out)
-        for out in self.invoke("uninstall", 2):
-            self.assertIn(r".\install.cmd uninstall", out)
+        for action in ("update", "rollback", "uninstall", "check-update"):
+            for out in self.invoke(action, 1):
+                self.assertIn("同名服务", out)
+        for out in self.invoke("uninstall --yes", 1):
+            self.assertIn("不接受", out)
+        for out in self.invoke("certificate", 2):
+            self.assertIn(r".\install.cmd certificate", out)

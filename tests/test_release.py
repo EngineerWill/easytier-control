@@ -25,6 +25,32 @@ def fixture(tag):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_new_windows_layout_allows_only_both_legacy_files_to_be_omitted(self):
+        for version, omitted, allowed in (
+            (rel.BASE, rel.WINDOWS_LEGACY, False),
+            ("v3.0.0", (), True),
+            ("v3.0.0", rel.WINDOWS_LEGACY, True),
+            ("v3.0.0", ("wintun.dll",), False),
+            ("v3.0.0", ("Packet.dll",), False),
+            ("v3.0.0", ("WinDivert64.sys",), False),
+        ):
+            with self.subTest(version=version, omitted=omitted), tempfile.TemporaryDirectory() as t:
+                path = Path(t) / "core.zip"
+                with zipfile.ZipFile(path, "w") as z:
+                    for key, name in rel.Package("windows", version, "").members.items():
+                        if name not in omitted:
+                            z.writestr(key, b"test")
+                pkg = rel.Package("windows", version, hashlib.sha256(path.read_bytes()).hexdigest())
+                if not allowed:
+                    with self.assertRaises(ValueError):
+                        rel.read_archive(pkg, path)
+                    continue
+                with patch.object(rel, "RUNTIME", Path(t) / "run"):
+                    target = rel.prepare(pkg, path)
+                    self.assertTrue(rel.matches_install(pkg, path.read_bytes(), target))
+                    self.assertTrue((target / "wintun.dll").exists())
+                    self.assertEqual((target / "Packet.dll").exists(), not omitted)
+
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)

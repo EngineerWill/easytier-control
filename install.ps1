@@ -40,7 +40,8 @@ EasyTier Control · Windows x64
   install.cmd uninstall                 卸载并备份（-X / -Uninstall）
   install.cmd register-cli              注册或修复系统命令
   install.cmd certificate               核对 CA 并导入当前用户的管理员证书
-  etctl                                 打开中文菜单，1 业务网节点，2 管理网节点
+  etctl                                 打开菜单，6 检查并升级，7 回退，8 卸载
+  etctl check-update                    只检查 EasyTier Control 和核心的正式版
   etctl doctor --json                   只读双网诊断
   install.cmd official -Help            独立模式，File / Remote / CLI / 服务名 / 代理
   install.ps1 -Version stable           独立安装原生程序，可加 -InstallDir

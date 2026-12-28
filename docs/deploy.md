@@ -12,6 +12,8 @@ Ubuntu 22.04 / 24.04 x86_64 云服务器，Windows 10/11 x64 或 Ubuntu x86_64 �
 
 客户端需完整解压，保留 `payload/`。不要把管理员和普通成员两个包解压到同一目录。两种包在站点部署时生成，GitHub 构建产物只包含服务器程序和空白配置模板。传统平台包和手工专属文件仍可使用。
 
+从 [GitHub Releases](https://github.com/EngineerWill/easytier-control/releases/latest) 下载 `EasyTier-Server.zip` 和 `EasyTier-Server.zip.sha256`，无需登录。在 Ubuntu 执行 `sha256sum -c EasyTier-Server.zip.sha256`。Windows 可运行 `Get-FileHash .\EasyTier-Server.zip -Algorithm SHA256` 并逐位核对。摘要不一致时请停止。
+
 首次只填 `PUBLIC_HOST`，不带协议和端口。多个管理员可设 `ADMIN_DEVICES=desk,laptop`，使用英文逗号、小写字母开头，最多 32 个小写字母、数字或短横线。普通成员不必预填。扩展选项见 `app/server.conf.example`。
 
 ## 2　开通新网的公网入口
@@ -143,6 +145,11 @@ sudo bash install.sh status
 | **1** | 业务网节点。查看业务 IP，以及 `p2p` 直连或 `relay` 中继路径 |
 | **2** | 管理网节点。显示本机管理连接，通常用于确认服务器在线 |
 | **3** | 仅限已安装管理台的 Ubuntu 服务器，进入审批和设备管理。按 Q 返回节点菜单 |
+| **4** | 本机服务状态 |
+| **5** | 重启本机服务，输入 `RESTART` 确认 |
+| **6** | 对照 GitHub 正式版，输入 `UPDATE` 确认升级 |
+| **7** | 校验上一版程序备份，输入 `ROLLBACK` 确认回退 |
+| **8** | 输入 `DELETE` 卸载本机服务并保留备份 |
 | **0** | 退出菜单 |
 
 Ubuntu 和 Windows 也支持直接查询，`etctl peer` 查看业务网，`etctl mgmt peer` 查看管理网。Ubuntu 的命令前加 `sudo`。普通客户端查不到其他设备的完整授权记录。
@@ -172,9 +179,9 @@ sudo bash install.sh register-cli
 sudo etctl
 ```
 
-Windows 在新版客户端包目录打开 PowerShell，运行 `.\install.cmd register-cli`，同意系统授权后重新打开终端，输入 `etctl`。旧版没有命令工具时，`doctor` 也会提示此修复方法。
+Windows 使用公开的服务器 ZIP 时，在 `EasyTier-Server` 目录执行 `.\app\install.cmd register-cli`。使用新版客户端包时，在客户端包目录打开 PowerShell，运行 `.\install.cmd register-cli`，同意系统授权后重新打开终端，输入 `etctl`。旧版没有命令工具时，`doctor` 也会提示此修复方法。
 
-这一步仅注册本机命令，沿用原有程序、配置和设备身份，不重启服务。它不会更新服务器已生成的客户端 ZIP。需要重新生成新版客户端包，或服务器尚未安装审批管理台时，按第 3 节更新服务器。无需把管理员专属包交给普通客户端。
+这一步安装本机命令和受保护的维护程序，沿用原有服务、配置和设备身份，不重启服务。按 **6** 才会检查新版本并询问是否升级。它不会更新服务器已生成的客户端 ZIP。需要重新生成新版客户端包，或服务器尚未安装审批管理台时，按第 3 节更新服务器。无需把管理员专属包交给普通客户端。
 
 ### Ubuntu Bash 的 Tab 补全
 
@@ -273,12 +280,32 @@ sudo /opt/easytier-control/bin/easytier-cli -p 127.0.0.1:16789 peer
 
 ## 7　维护与退出测试
 
+### 日常维护
+
+Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`。旧机器若尚无第 6 项，先按上文的「已安装的机器更新菜单与补全」做一次补注册。控制程序和官方核心独立编号。菜单不会要求 GitHub 登录或在后台定时升级。
+
+| 目标 | Ubuntu | Windows PowerShell |
+|---|---|---|
+| 仅查两个正式版 | `sudo etctl check-update` | `etctl check-update` |
+| 预览版本并确认升级 | `sudo etctl update` | `etctl update` |
+| 回退 | `sudo etctl rollback` | `etctl rollback` |
+| 卸载 | `sudo etctl uninstall` | `etctl uninstall` |
+
+1. 先备份站点，保证可直接登录云主机。建议先更新服务器，再逐台更新客户端。每次操作只影响命令所在的机器。Windows 会为需要访问受保护目录的操作请求管理员权限。
+2. 按 **6** 查看两个组件的本机版本和 GitHub 正式版。输入 `UPDATE` 后下载并核验通用 ZIP，备份并重启。回车取消。下载失败、版本未变或验证失败均不会触发服务切换。旧版若显示「无版本记录」，可通过首次升级建立版本记录。
+3. 若切换失败，会尝试立即还原本次操作前的程序和数据。日后手动按 **7** 时只回退程序，保留当前成员、证书和数据库。无上一版备份且核心比内置版新时，使用本机缓存的已校验基线。找不到可用版本时不会强行降级。
+4. 确认服务状态和两张网的节点，必要时核对业务 IP。正式升级后服务器会重新生成适配新版本的管理员包和普通成员包。不要公开发布它们。
+
+### 使用本地安装包维护
+
+菜单损坏或无法访问 GitHub 时，可以直接从可信安装包运行以下命令。下表的 Windows 命令按客户端包根目录写，使用公开服务器包时将 `.\install.cmd` 换成 `.\app\install.cmd`。这里的 `update` 使用手上的控制程序代码并查询官方核心，和 `etctl update` 检查两套公开版本的行为有所区别。
+
 | 操作 | Ubuntu | Windows PowerShell |
 |---|---|---|
 | 状态 | `sudo bash install.sh status` | `.\install.cmd status` |
 | 停止、启动 | `sudo bash install.sh stop`、`sudo bash install.sh start` | `.\install.cmd stop`、`.\install.cmd start` |
 | 更新 | `sudo bash install.sh update` | `.\install.cmd update` |
-| 原包回退 | `sudo bash install.sh update --offline` | `.\install.cmd update -Offline` |
+| 使用当前安装包代码和随附核心 | `sudo bash install.sh update --offline` | `.\install.cmd update -Offline` |
 | 卸载 | `sudo bash install.sh uninstall` | `.\install.cmd uninstall` |
 
 - 已安装的相同设备再次安装不会替换身份。更新时先停新项目服务并备份旧程序和数据，候选启动失败时尝试恢复，再按策略尝试随附包。若恢复本身失败，程序会停止并给出备份路径。跨版本迁移后的数据库不能保证由旧程序直接读取。升级前另做完整备份。

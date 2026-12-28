@@ -19,6 +19,7 @@ import authority
 import config
 import join
 import platform_ops as host
+import upgrade
 from agent import tool
 from config import LOOPBACK, VERSION, Problem, read, save, write
 from platform_ops import HOME, SERVICE, WIN
@@ -83,7 +84,7 @@ def verified_release(pkg, archive, dest):
     raw = release.read_archive(pkg, archive)
     dest.mkdir(mode=0o700, parents=True)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        for member, name in pkg.members.items():
+        for member, name in pkg.archive_members(z).items():
             path = dest / name
             with z.open(member) as source, path.open("xb") as out:
                 shutil.copyfileobj(source, out)
@@ -131,7 +132,12 @@ def server_packager():
 def write_portal(app):
     package = server_packager()
     for name in (
-        "desk.py", "admission.py", "local_admin.py", "inventory.py", "etctl.py", "terminal.py",
+        "desk.py",
+        "admission.py",
+        "local_admin.py",
+        "inventory.py",
+        "etctl.py",
+        "terminal.py",
         "admin_packages.py",
     ):
         shutil.copyfile(HERE / name, app / name)
@@ -241,13 +247,33 @@ class Unrecovered(BaseException):
     pass
 
 
-def install_candidate(pkg, archive, role, settings, existing, signup=None):
+def new_job():
     job = HOME / "backups" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
     job.mkdir(mode=0o700, parents=True)
     new = job / "new"
     new.mkdir(mode=0o700)
+    return job, new
+
+
+def keep_baseline(pkg):
+    """Make a later offline core fallback available even after deleting the installer."""
+    if pkg.tag == release.BASE:
+        return
+    baseline = release.baseline(pkg.system)
+    bundled = REPO / "vendor" / "easytier" / baseline.tag / baseline.name
+    path = HOME / "downloads" / baseline.digest / baseline.name
+    if path.resolve() != path:
+        raise Problem("回退包缓存目录含重定向路径。")
+    if path.is_file() and upgrade.digest(path) == baseline.digest:
+        return
+    write(path, release.read_archive(baseline, bundled))
+
+
+def install_candidate(pkg, archive, role, settings, existing, signup=None):
+    job, new = new_job()
     verified_release(pkg, archive, new / "bin")
     write_app(new / "app")
+    upgrade.install_runner(REPO, new / "app", role == "server", WIN)
     if role == "server":
         write_portal(new / "app")
     if signup:
@@ -263,7 +289,13 @@ def install_candidate(pkg, archive, role, settings, existing, signup=None):
         preflight("client", settings, True)
     if not existing:
         initial_data(new / "data", role, settings)
-    save(new / "version.json", dict(version=pkg.tag, digest=pkg.digest, role=role))
+    keep_baseline(pkg)
+    metadata = dict(version=pkg.tag, digest=pkg.digest, role=role, control=upgrade.version(REPO))
+    return activate(job, new, metadata, existing)
+
+
+def activate(job, new, metadata, existing, *, rolling_back=False):
+    """Prepare everything first, then replace the stopped service and its consistent state."""
     paths = ["app", "bin", "data", "version.json"]
     saved = []
     placed = []
@@ -278,6 +310,9 @@ def install_candidate(pkg, archive, role, settings, existing, signup=None):
                 saved.append(n)
             # SQLite and the previous API's data are kept together, with all processes stopped.
             shutil.copytree(job / "data", new / "data")
+            if not rolling_back:
+                metadata["previous"] = dict(folder=job.name, sha256=upgrade.program_hash(job))
+        save(new / "version.json", metadata)
         for n in paths:
             guarded_move(new / n, HOME / n)
             placed.append(n)
@@ -285,7 +320,7 @@ def install_candidate(pkg, archive, role, settings, existing, signup=None):
             host.register()
         started = True
         start_service()
-        return pkg.tag
+        return metadata["version"]
     except BaseException:
         try:
             if host.owned_service():
@@ -301,6 +336,8 @@ def install_candidate(pkg, archive, role, settings, existing, signup=None):
                 guarded_move(job / name, HOME / name)
             if was_running:
                 start_service()
+            if existing:
+                print("切换失败，已恢复升级前的程序、数据和服务运行状态。", file=sys.stderr)
         except BaseException as recovery:
             raise Unrecovered(
                 f"自动恢复未完成。保留现场 {job}，检查 {SERVICE} 后再操作。"
@@ -333,8 +370,12 @@ def install(role, settings, offline, existing, signup=None):
         (HOME / "pending.json").unlink(missing_ok=True)
         print("本机独立身份已生效。业务网配置会自动同步，请在审批页的全部记录查看进度。")
     print("服务已启动 " + SERVICE + " · " + version)
+    finish_install(role)
+
+
+def finish_install(role):
     sync_commands(role)
-    if role == "server":
+    if role == "server" and (HOME / "app" / "admin_packages.py").is_file():
         sync_admin_packages()
     show_status()
 
@@ -348,14 +389,19 @@ def sync_admin_packages():
             admin_packages.sync(HOME)
     except (Problem, OSError) as exc:
         detail = str(exc) if isinstance(exc, Problem) else "请检查导出目录。"
-        raise Problem("服务已启动，专属包未全部生成。" + detail + "处理后执行 sudo etctl packages。") from None
+        raise Problem(
+            "服务已启动，专属包未全部生成。" + detail + "处理后执行 sudo etctl packages。"
+        ) from None
 
 
 def show_status():
     data = HOME / "data"
     state = read(data / "settings.json")
     cfg = state["network"]
-    print("角色 " + state["role"] + "  版本 " + read(HOME / "version.json")["version"])
+    installed = read(HOME / "version.json")
+    print(
+        f"角色 {state['role']}  EasyTier Control {installed.get('control') or '旧版（无版本记录）'}  EasyTier 核心 {installed['version']}"
+    )
     print(
         "进程 "
         + str(host.running_pid())
@@ -377,7 +423,9 @@ def show_status():
 
         member = HOME / "downloads" / "EasyTier-Join.zip"
         print("\n普通成员共用 · 申请后须审批")
-        print("  " + str(member) if member.is_file() else "  成员包缺失，请执行 sudo etctl packages")
+        print(
+            "  " + str(member) if member.is_file() else "  成员包缺失，请执行 sudo etctl packages"
+        )
         print("管理员专属 · 包含私钥，每个 ZIP 仅交给对应设备")
         private = admin_packages.available(HOME)
         for path in private:
@@ -388,7 +436,9 @@ def show_status():
         if ca.is_file():
             print("浏览器信任前请核对 CA SHA-256  " + hashlib.sha256(ca.read_bytes()).hexdigest())
         if (HOME / "app" / "etctl.py").is_file():
-            print("管理台  sudo etctl  ·  待审批  sudo etctl queue  ·  检查安装包  sudo etctl packages")
+            print(
+                "管理台  sudo etctl  ·  待审批  sudo etctl queue  ·  检查安装包  sudo etctl packages"
+            )
         build = HOME / "app" / "source.sha256"
         if build.is_file():
             print("部署包指纹  " + build.read_text(encoding="ascii").strip()[:12])
@@ -406,9 +456,79 @@ def show_status():
             rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
             print("业务实例已启动，CLI 节点数 " + str(len(rows)))
         except (OSError, Retry, sp.TimeoutExpired):
-            print("尚未取得业务节点列表。请在服务器用 sudo bash install.sh devices 核对授权和同步状态。")
+            print(
+                "尚未取得业务节点列表。请在服务器用 sudo bash install.sh devices 核对授权和同步状态。"
+            )
             if state["admin"]:
-                print(f"管理员如需业务访问，请在服务器执行 sudo bash install.sh approve {state['name']}。")
+                print(
+                    f"管理员如需业务访问，请在服务器执行 sudo bash install.sh approve {state['name']}。"
+                )
+
+
+def check_upgrade(state):
+    if state["role"] == "server":
+        config.routing(dict(state["network"]))
+        if not (HOME / "app" / "admission.py").is_file():
+            host.check_ports(host.intake_ports())
+
+
+def apply_release(state):
+    """Install exactly the release pair the operator approved. No re-resolution or fallback."""
+    system = "windows" if WIN else "linux"
+    pkg = upgrade.approved(HOME, REPO, system)
+    check_upgrade(state)
+    release.CACHE = HOME / "downloads"
+    if pkg.tag == release.BASE:
+        archive = REPO / "vendor" / "easytier" / pkg.tag / pkg.name
+    else:
+        print("下载并校验 EasyTier 核心 " + pkg.tag, flush=True)
+        archive = release.download(pkg)
+    release.check_archive(pkg, archive)
+    install_candidate(pkg, archive, state["role"], None, True)
+    print("已安装确认的正式版，服务启动检查通过。")
+    finish_install(state["role"])
+
+
+def rollback(state):
+    current = read(HOME / "version.json")
+    prior = upgrade.previous(HOME, current)
+    if prior:
+        metadata = read(prior / "version.json")
+        print(
+            f"上一版  EasyTier Control {metadata.get('control') or '旧版'}  核心 {metadata['version']}"
+        )
+    else:
+        if release.version(current["version"]) <= release.version(release.BASE):
+            print("没有上一版程序备份，当前核心已是随包基线。")
+            return
+        base = release.baseline("windows" if WIN else "linux")
+        archive = HOME / "downloads" / base.digest / base.name
+        if not archive.is_file():
+            archive = REPO / "vendor" / "easytier" / base.tag / base.name
+        release.check_archive(base, archive)
+        metadata = dict(current, version=base.tag, digest=base.digest)
+        print(f"无上一版程序备份，仅回退核心至 {base.tag}。")
+    check_upgrade(state)
+    print("将备份并重启本机服务，保留当前设备、授权和数据库。跨版本数据库可能不兼容。")
+    if input("输入 ROLLBACK 确认回退，回车取消 ") != "ROLLBACK":
+        print("已取消，未修改本机。")
+        return
+    job, new = new_job()
+    if prior:
+        for name in ("app", "bin"):
+            shutil.copytree(prior / name, new / name)
+        # Hash the files actually staged, with the original version file's byte encoding.
+        shutil.copyfile(prior / "version.json", new / "version.json")
+        if upgrade.program_hash(new) != current["previous"]["sha256"]:
+            raise Problem("待回退程序校验失败，未停止服务。")
+        if not (new / "app" / upgrade.RUNNER).exists():
+            upgrade.install_runner(REPO, new / "app", state["role"] == "server", WIN)
+    else:
+        verified_release(base, archive, new / "bin")
+        shutil.copytree(HOME / "app", new / "app")
+    activate(job, new, metadata, True, rolling_back=True)
+    print("已回退，服务启动检查通过。")
+    finish_install(state["role"])
 
 
 def manage(args):
@@ -416,6 +536,14 @@ def manage(args):
     action = args.action
     state = read(data / "settings.json")
     if action == "register-cli":
+        upgrade.install_runner(REPO, HOME / "app", state["role"] == "server", WIN)
+        existing_meta = read(HOME / "version.json")
+        if existing_meta.get("version") != release.BASE:
+            keep_baseline(
+                release.Package(
+                    "windows" if WIN else "linux", existing_meta["version"], existing_meta["digest"]
+                )
+            )
         sync_commands(state["role"], required=True)
         return
     if action == "status":
@@ -434,12 +562,14 @@ def manage(args):
         start_service()
         show_status()
         return
+    if action == "apply-release":
+        apply_release(state)
+        return
+    if action == "rollback":
+        rollback(state)
+        return
     if action == "update":
-        if state["role"] == "server":
-            # Previous releases allowed custom ports now reserved for the private desk.
-            config.routing(dict(state["network"]))
-            if not (HOME / "app" / "admission.py").is_file():
-                host.check_ports(host.intake_ports())
+        check_upgrade(state)
         install(state["role"], None, args.offline, True)
         return
     if action == "uninstall":
@@ -521,6 +651,10 @@ def main():
             "restart",
             "status",
             "update",
+            "check-update",
+            "online-update",
+            "apply-release",
+            "rollback",
             "sync-admin",
             "register-cli",
             "issue",
@@ -557,7 +691,9 @@ def main():
     signup = None
     if args.action in ("server", "client"):
         # Client ZIPs keep the two platform launchers and their profile above payload/.
-        root = REPO.parent if REPO.name == "payload" and not (REPO / "install.sh").exists() else REPO
+        root = (
+            REPO.parent if REPO.name == "payload" and not (REPO / "install.sh").exists() else REPO
+        )
         source = (args.config or (root / (args.action + ".conf"))).resolve()
         if args.action == "server":
             conf = config.server(source)
@@ -612,6 +748,12 @@ def main():
             raise Problem("请从 install.ps1 启动以设置目录权限。")
         HOME.mkdir(mode=0o700)
         write(HOME / ".owner", VERSION)
+    if args.action in ("online-update", "check-update"):
+        # Do not hold the service lock during user input, downloads or the child install.
+        if args.offline:
+            raise Problem("联网检查不支持 --offline，可使用 rollback 或离线安装包。")
+        upgrade.run(HOME, "windows" if WIN else "linux", check_only=args.action == "check-update")
+        return
     with host.mutex():
         if existing != host.owned_service():
             raise Problem("服务发生变化，请重新运行。")
