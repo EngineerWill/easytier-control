@@ -256,10 +256,15 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual((root / "deploy/admin_packages.py").exists(), server)
             self.assertEqual((root / "deploy/windows_etctl.ps1").exists(), win)
             self.assertEqual((root / "deploy/linux_etctl.sh").exists(), not win)
+            # Match both installed launchers. Isolated child Python ignores PYTHONUTF8
+            # and does not inherit the parent interpreter's -X settings on Windows.
             result = subprocess.run(
-                [sys.executable, "-I", "-B", str(root / u.ENTRY), "--help"], capture_output=True
+                [sys.executable, "-I", "-B", "-u", "-X", "utf8", str(root / u.ENTRY), "--help"],
+                capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("平行部署", result.stdout.decode("utf-8"))
+            self.assertIn("check-update", result.stdout.decode("utf-8"))
 
     def test_previous_cannot_escape_backup_folder(self):
         for name in ["../existing", "20260101-080808-../../fake", "/tmp"]:
