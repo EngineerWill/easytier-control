@@ -136,7 +136,18 @@ sudo bash install.sh status
 
 ## 系统命令
 
-Windows 的 `etctl doctor --json` 提供只读诊断，`etctl mgmt peer` 和 `etctl biz peer` 分别查询两张网，`etctl peer` 默认指向业务网。`etctl start|stop|restart` 仅操作已核实的双网服务。独立单网模式见 `install.cmd official -Help`，详细说明位于完整项目的 `vendor/easytier/windows/README.md` 或客户端包内的 `payload/vendor/easytier/windows/README.md`。
+**日常查节点只需记一个入口。** Ubuntu 运行 `sudo etctl`，Windows 新开终端运行 `etctl`。输入数字后按回车。
+
+| 选择 | 显示内容 |
+|---|---|
+| **1** | 业务网节点。查看业务 IP，以及 `p2p` 直连或 `relay` 中继路径 |
+| **2** | 管理网节点。显示本机管理连接，通常用于确认服务器在线 |
+| **3** | 仅限已安装管理台的 Ubuntu 服务器，进入审批和设备管理。按 Q 返回节点菜单 |
+| **0** | 退出菜单 |
+
+Ubuntu 和 Windows 也支持直接查询，`etctl peer` 查看业务网，`etctl mgmt peer` 查看管理网。Ubuntu 的命令前加 `sudo`。普通客户端查不到其他设备的完整授权记录。
+
+Windows 的 `etctl doctor --json` 提供只读诊断。`etctl start|stop|restart` 仅操作已核实的双网服务。独立单网模式见 `install.cmd official -Help`，详细说明位于完整项目的 `vendor/easytier/windows/README.md` 或客户端包内的 `payload/vendor/easytier/windows/README.md`。
 
 Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https://github.com/EasyTier/EasyTier/blob/main/script/install.sh) 提供的两个原生命令 `easytier-cli` 和 `easytier-core`。本项目继续由 EasyTier Control 服务管理双网进程。无需手动再启动核心或注册另一套服务。
 
@@ -146,17 +157,30 @@ Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https:
 | `et-biz peer` | 查询业务网，等价于 `easytier-cli -p 127.0.0.1:16789 peer` |
 | `easytier-cli --help` | 原生 CLI 帮助，保留上游默认 RPC。查询本项目双网时请指定端口或使用快捷命令 |
 | `easytier-core --version` | 查看核心版本 |
-| `etctl`、`etctl queue`、`etctl devices` | 仅 Ubuntu 服务器提供，启动终端管理台、查看待审批或查看设备 |
+| `etctl tui`、`etctl queue`、`etctl devices` | 仅 Ubuntu 服务器提供，启动终端管理台、查看待审批或查看设备 |
 
-**Ubuntu** 在上述命令前加 `sudo`。入口位于 `/usr/local/bin`，原生命令链接到受保护的安装目录。**Windows** 请重新打开终端。安装器将独立的 `%ProgramFiles%\EasyTierControl\commands` 目录追加到系统 Path，命令入口调用单独的只读工具副本。本地用户可以运行这些工具。服务目录中的凭据、数据和服务二进制保留原权限，无需修改 PowerShell 配置文件。
+**Ubuntu** 在上述命令前加 `sudo`。`/usr/local/bin` 只放不含密钥的可执行启动脚本，Bash 可以在 `sudo` 后补全命令名。实际程序和凭据仍在受保护的安装目录内。**Windows** 请重新打开终端。安装器将独立的 `%ProgramFiles%\EasyTierControl\commands` 目录追加到系统 Path，命令入口调用单独的只读工具副本。本地用户可以运行这些工具。服务目录中的凭据、数据和服务二进制保留原权限，无需修改 PowerShell 配置文件。
 
 安装、同一设备重复安装和更新成功后均会检查命令。预检不会注册命令。系统已有同名工具时安装程序会提示并跳过冲突的入口，保留原工具。可以用 `command -v easytier-cli` 或 `Get-Command easytier-cli -All` 检查当前命令指向。找不到入口时，仍可使用第 6 节中的完整路径。
 
-在新版安装包目录可以单独修复命令。Ubuntu 运行 `sudo bash install.sh register-cli` 或选菜单 **11**，Windows 在 PowerShell 运行以下命令。此操作无需新配置、无需重启服务，也不会更新二进制版本。旧版服务器需按照下一节升级才能启动新管理台。
+### 已安装的机器更新菜单与补全
 
-```powershell
-.\install.cmd register-cli
+从**新版**安装包运行一次，旧安装器无法生成新版菜单。Ubuntu 服务器和客户端在各自安装包目录运行以下命令。
+
+```bash
+sudo bash install.sh register-cli
+sudo etctl
 ```
+
+Windows 在新版客户端包目录打开 PowerShell，运行 `.\install.cmd register-cli`，同意系统授权后重新打开终端，输入 `etctl`。旧版没有命令工具时，`doctor` 也会提示此修复方法。
+
+这一步仅注册本机命令，沿用原有程序、配置和设备身份，不重启服务。它不会更新服务器已生成的客户端 ZIP。需要重新生成新版客户端包，或服务器尚未安装审批管理台时，按第 3 节更新服务器。无需把管理员专属包交给普通客户端。
+
+### Ubuntu Bash 的 Tab 补全
+
+在交互式 Bash 输入 `sudo et-mg` 后按 Tab，应补成 `sudo et-mgmt`。输入 `sudo et-b` 后按 Tab 可补全业务网命令。补全命令名不授予运行权限。
+
+如果仍无补全，先检查 `command -v et-mgmt` 是否指向 `/usr/local/bin/et-mgmt`，并确认当前用户的 PATH 含 `/usr/local/bin`。极简系统可能未装 Bash 补全组件，可运行 `sudo apt install bash-completion` 后重新登录，或在已安装组件的当前 Bash 运行 `source /usr/share/bash-completion/bash_completion`。安装器不改写已有的 Shell 配置或 sudo 规则，不要放开 `/opt/easytier-control` 的权限。
 
 卸载时只清理本项目创建且能验证归属的入口和本次新增的 Path 项。若命令被替换，安装程序会提示并保留它。
 
@@ -166,7 +190,7 @@ Ubuntu 和 Windows 成功安装后会注册 [EasyTier 官方安装脚本](https:
 
 旧版请先按第 3 节备份并在新版 Ubuntu 包目录执行 `sudo bash install.sh update`，更新会短暂重启服务。若要沿用随包的 v2.7.2，可以使用 `sudo bash install.sh update --offline`。只替换安装脚本无法启用新版常驻服务的审批接口。客户端无需重装。
 
-在服务器包目录中执行 `sudo bash install.sh tui`，也可在 `sudo bash install.sh menu` 菜单选 **10**。离开安装包目录后直接执行 `sudo /opt/easytier-control/app/etctl.py`。使用支持 UTF-8 的交互式终端，建议至少 80 列、24 行。通过 SSH 直接运行命令时可使用 `ssh -t` 分配终端。
+运行 `sudo etctl` 并选 **3**，或输入 `sudo etctl tui` 直接进入管理台。在服务器包目录中执行 `sudo bash install.sh tui`，也可在 `sudo bash install.sh menu` 菜单选 **10**。离开安装包目录后直接执行 `sudo /opt/easytier-control/app/etctl.py`。使用支持 UTF-8 的交互式终端，建议至少 80 列、24 行。通过 SSH 直接运行命令时可使用 `ssh -t` 分配终端。
 
 | 页面 | 操作 |
 |---|---|

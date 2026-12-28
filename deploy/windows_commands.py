@@ -211,4 +211,6 @@ def sync(home: Path, *, remove=False):
         save(manifest, record)
     if ready:
         notices.append("请重新打开终端使用 " + "、".join(ready))
+        if "etctl" in ready:
+            notices.append("输入 etctl 打开中文菜单，1 查看业务网，2 查看管理网。")
     return notices

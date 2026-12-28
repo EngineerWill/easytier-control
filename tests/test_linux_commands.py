@@ -2,6 +2,8 @@
 
 # ruff: noqa: E402
 import os
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -44,12 +46,16 @@ class LinuxCommandTests(unittest.TestCase):
     def test_server_arguments_and_idempotent_upgrade(self):
         self.sync()
         files = {p.name: p.lstat().st_ino for p in self.directory.iterdir()}
-        aliases = {"easytier-cli": self.cli, "easytier-core": self.core, "etctl": self.admin}
-        self.assertEqual(set(files), set(aliases) | {"et-biz", "et-mgmt"})
-        for name, target in aliases.items():
-            self.assertEqual((self.directory / name).readlink(), target)
+        self.assertEqual(
+            set(files), {"easytier-cli", "easytier-core", "etctl", "et-biz", "et-mgmt"}
+        )
+        for name in files:
+            path = self.directory / name
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
         for name, prefix in (
             ("easytier-cli", []),
+            ("easytier-core", []),
             ("et-mgmt", ["-p", "127.0.0.1:16788"]),
             ("et-biz", ["-p", "127.0.0.1:16789"]),
         ):
@@ -57,7 +63,8 @@ class LinuxCommandTests(unittest.TestCase):
             output = subprocess.check_output([self.directory / name, *args], text=True)
             self.assertEqual(output.splitlines(), prefix + args)
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((self.directory / "et-biz").stat().st_mode), 0o700)
+        for target in (self.cli, self.core, self.admin):
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
         config.write(self.cli, "#!/bin/sh\necho upgraded\n", 0o700)
         self.sync()
         self.assertEqual(files, {p.name: p.lstat().st_ino for p in self.directory.iterdir()})
@@ -70,12 +77,114 @@ class LinuxCommandTests(unittest.TestCase):
 
     def test_client_and_old_server(self):
         self.sync("client")
-        self.assertFalse(os.path.lexists(self.directory / "etctl"))
-        self.assertEqual(len(list(self.directory.iterdir())), 4)
+        ctl = self.directory / "etctl"
+        self.assertTrue(ctl.is_file())
+        self.assertNotIn(str(self.admin), ctl.read_text())
+        self.assertEqual(len(list(self.directory.iterdir())), 5)
+        self.assertEqual(subprocess.run([ctl, "queue"], capture_output=True).returncode, 2)
+        for args, port in [
+            (["peer"], "16789"),
+            (["biz"], "16789"),
+            (["mgmt", "peer"], "16788"),
+            (["mgmt"], "16788"),
+        ]:
+            out = subprocess.check_output([ctl, *args], text=True)
+            self.assertEqual(out.splitlines(), ["-p", "127.0.0.1:" + port, "peer"])
         self.sync("client", remove=True)
         self.admin.unlink()
         self.assertIn("etctl", " ".join(self.sync()))
-        self.assertEqual(len(list(self.directory.iterdir())), 4)
+        self.assertTrue(ctl.exists())
+        self.assertEqual(subprocess.run([ctl, "tui"], capture_output=True).returncode, 2)
+
+    def test_migrate_legacy_root_only_commands_and_links(self):
+        self.directory.mkdir(mode=0o755)
+        entries = {}
+        for name, path in (
+            ("easytier-cli", self.cli),
+            ("easytier-core", self.core),
+            ("etctl", self.admin),
+        ):
+            (self.directory / name).symlink_to(path)
+        for name, port in (("et-mgmt", 16788), ("et-biz", 16789)):
+            cmd = shlex.join([str(self.cli), "-p", f"127.0.0.1:{port}"])
+            config.write(
+                self.directory / name, f'#!/bin/sh\n# EasyTier Control\nexec {cmd} "$@"\n', 0o700
+            )
+        for path in self.directory.iterdir():
+            st = path.lstat()
+            entries[path.name] = [str(path), st.st_dev, st.st_ino, st.st_ctime_ns]
+        config.save(
+            self.home / "linux-commands.json", {"owner": config.VERSION, "entries": entries}
+        )
+        # Do not reclaim a replacement during migration or cleanup.
+        config.write(self.directory / "et-biz", "replaced by operator", 0o700)
+        self.sync()
+        for name in ("et-mgmt", "etctl", "easytier-cli", "easytier-core"):
+            launcher = self.directory / name
+            self.assertFalse(launcher.is_symlink())
+            self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.cli.stat().st_mode), 0o700)
+        out = subprocess.check_output([self.directory / "etctl", "queue", "--json"], text=True)
+        self.assertEqual(out.splitlines(), ["queue", "--json"])
+        self.sync(remove=True)
+        self.assertEqual([p.name for p in self.directory.iterdir()], ["et-biz"])
+        self.assertEqual((self.directory / "et-biz").read_text(), "replaced by operator")
+
+    @unittest.skipUnless(shutil.which("script"), "requires a pseudo-terminal")
+    def test_interactive_menu_both_roles_and_server_handoff(self):
+        for role in ("client", "server"):
+            self.sync(role)
+            process = subprocess.run(
+                ["script", "-qec", shlex.quote(str(self.directory / "etctl")), "/dev/null"],
+                input="invalid\n1\n2\n3\n0\n",
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            out = process.stdout
+            self.assertIn("请输入菜单中的数字", out)
+            self.assertIn("127.0.0.1:16789\npeer", out)
+            self.assertIn("127.0.0.1:16788\npeer", out)
+            self.assertEqual("3  服务器管理台" in out, role == "server")
+            self.assertEqual("tui" in out, role == "server")
+
+    @unittest.skipUnless(
+        Path("/usr/share/bash-completion/completions/sudo").is_file(), "requires bash-completion"
+    )
+    def test_sudo_tab_in_bash_without_executing_sudo(self):
+        mask = os.umask(0o077)
+        try:
+            self.sync("client")
+        finally:
+            os.umask(mask)
+        self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o755)
+        rc = self.root / "rc"
+        rc.write_text(r"""
+source /usr/share/bash-completion/bash_completion
+set -o emacs
+finish() { printf 'COMPLETION=<%s>\n' "$READLINE_LINE"; exit; }
+bind -x '"\C-x\C-y":finish'
+""")
+        env = dict(
+            HOME=str(self.root),
+            TERM="dumb",
+            PATH=f"{self.directory}:/usr/bin:/bin",
+            HISTFILE="/dev/null",
+            INPUTRC="/dev/null",
+        )
+        for prefix, name in (("et-mg", "et-mgmt"), ("et-b", "et-biz"), ("etct", "etctl")):
+            result = subprocess.run(
+                ["bash", "--noprofile", "--rcfile", str(rc), "-i"],
+                input="sudo " + prefix + "\t\x18\x19",
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=self.root,
+                timeout=8,
+            )
+            self.assertIn("COMPLETION=<sudo " + name + " >", result.stdout)
 
     def test_external_commands_and_identical_preexisting_link_are_not_claimed(self):
         self.directory.mkdir(mode=0o700)

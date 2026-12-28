@@ -4,7 +4,7 @@
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-[快速部署](#安装入口) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
+[快速部署](#安装入口) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
 ## 安装入口
 
@@ -21,33 +21,46 @@
 
 **管理员包内有私钥，一台设备一个包。** 普通成员包带有限期的申请凭据，可交给本站成员，不要公开。服务器上使用 `sudo etctl packages` 检查并修复两类包。两个包均有同名 `.sha256` 文件。
 
-在服务器运行 `sudo etctl`，按 **1** 审批成员。管理员不需要申请管理权限，如还需要参与业务网，按 **3** 选中设备后按 **A** 授权。Windows 管理员安装完成后可选择配置网页，先与服务器独立核对 CA 摘要，一致且信任时输入 `TRUST`，也可回车跳过。仅用终端管理无需导入浏览器证书。
+**批准新设备。** 在服务器执行 `sudo etctl tui`，按 **1** 打开「待审批」，用 ↑↓ 选设备，按 **A** 并输入申请人提供的 8 位核对码。管理员已有管理权限，如也需加入业务网，在管理台按 **3**，选中设备后按 **A** 授权。Windows 管理员如需使用网页，先核对 CA 摘要，一致且信任时输入 `TRUST`。仅用终端管理可回车跳过。
 
 从 Git 项目部署时，可直接创建只有 `PUBLIC_HOST` 的 `server.conf`，再运行 `sudo bash install.sh`。保留原菜单入口 `sudo bash install.sh menu`。本地构建服务器 ZIP 可执行 `python3 -I -B tools/package.py --server-only`，默认不会加入工作目录里的配置。
 
+## 查看节点
+
+**Ubuntu 输入 `sudo etctl`，Windows 在新终端输入 `etctl`。** 输入数字并回车，查询后可以继续选择。
+
+```text
+EasyTier Control · 节点查询
+  1  业务网节点
+  2  管理网节点
+  3  服务器管理台（审批、设备、安装包）
+  0  退出
+```
+
+第 **3** 项仅在已安装管理台的 Ubuntu 服务器显示。普通电脑通常选 **1** 看对端业务 IP 和通信路径。选 **2** 查看当前管理连接。节点列表只显示本机可见的节点，完整登记记录由服务器管理台提供。
+
+**已安装的机器** 从新版安装包目录执行一次命令即可更新入口，无需重新入网或重启服务。Ubuntu 运行 `sudo bash install.sh register-cli`。Windows 在 PowerShell 运行 `.\install.cmd register-cli`，然后重新打开终端。Ubuntu Bash 加载 `bash-completion` 后，可在 `sudo et-mg` 后按 Tab 补全为 `sudo et-mgmt`。详见[补全和修复方法](docs/deploy.md#系统命令)。
+
 ## 安装后的系统命令
 
-Ubuntu 服务器、Ubuntu 客户端和 Windows 客户端安装成功后会自动注册 `easytier-cli` 和 `easytier-core`，并提供两条指定本项目 RPC 的快捷命令。旧版已经占用的同名命令会保留，升级时会修复缺失的入口。
+习惯直接输入命令时，原有快捷方式仍可使用。
 
 | 目的 | Ubuntu | Windows 新终端 |
 |---|---|---|
-| 管理网节点 | `sudo et-mgmt peer` | `et-mgmt peer` |
 | 业务网节点 | `sudo et-biz peer` | `et-biz peer` |
-| 官方 CLI 版本 | `sudo easytier-cli --version` | `easytier-cli --version` |
-| 核心程序版本 | `sudo easytier-core --version` | `easytier-core --version` |
+| 管理网节点 | `sudo et-mgmt peer` | `et-mgmt peer` |
+| 业务网路由 | `sudo etctl route` | `etctl route` |
+| 管理网路由 | `sudo etctl mgmt route` | `etctl mgmt route` |
 
-Windows 安装还会提供 `easytier-web`、`easytier-web-embed` 和 `etctl`。查看双网建议直接用 `etctl doctor`、`etctl mgmt peer` 和 `etctl biz peer`。原生 `easytier-cli` 保留上游默认 RPC。命令重名时保留原有工具。
+Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状态。`install.cmd doctor` 可在新版包中运行。若提示缺少命令工具，请先执行上面的 `register-cli`。不带业务 IP 的中继不计入其他业务终端。
 
-- `etctl status`、`etctl doctor --json` 查看本机状态和诊断。也可以在新包或仓库中直接运行 `install.cmd doctor`，不必先升级当前服务。无地址的中继不计入其他业务终端。
-- `etctl start`、`etctl stop`、`etctl restart` 只操作已验证的 EasyTierControl 服务。
-- `install.cmd -Help` 查看双网安装参数。`install.cmd official -Help` 查看独立单网 File、Remote、CLI、版本、目录及代理参数。双网安装不需要额外执行独立模式。
-- 在已授权的 Windows 本机任务中，可让 OpenAI Dot 使用[只读诊断技能](skills/easytier-status/SKILL.md)。它只读取本机服务状态、双网虚拟地址及对端数量，不读凭据。项目不会自动授予 Dot 设备访问权限。
-
-已安装的电脑可从新版安装包执行 `sudo bash install.sh register-cli` 或在 PowerShell 运行 `.\install.cmd register-cli`，无需重启服务。Windows 入口会在需要时申请管理员权限。服务器的 `sudo etctl` 管理台需要新版服务端，见[命令和更新说明](docs/deploy.md#系统命令)。
+- `etctl start`、`etctl stop`、`etctl restart` 仅在 Windows 管理本项目服务。
+- `install.cmd -Help` 查看双网安装参数。独立单网模式参考 [Windows 独立模式](vendor/easytier/windows/README.md)。
+- 已授权的 Windows 本机任务可使用 [Dot 只读诊断技能](skills/easytier-status/SKILL.md)，项目不会自动授予设备访问权限。
 
 ## SSH 终端管理台
 
-在已安装本版服务的 Ubuntu 服务器上，从任意目录运行 `sudo etctl`，也可在服务器包目录执行 `sudo bash install.sh tui`。旧版先按[部署指南](docs/deploy.md#终端管理台)更新服务端，无需重装客户端。通过 SSH 管理无需浏览器证书，无需开放额外端口。
+在已安装本版服务的 Ubuntu 服务器上，在节点菜单按 **3**，或直接运行 `sudo etctl tui`。也可在服务器包目录执行 `sudo bash install.sh tui`。旧版先按[部署指南](docs/deploy.md#终端管理台)更新服务端，无需重装客户端。通过 SSH 管理无需浏览器证书，无需开放额外端口。
 
 | 在服务器上执行 | 用途 |
 |---|---|
@@ -57,7 +70,7 @@ Windows 安装还会提供 `easytier-web`、`easytier-web-embed` 和 `etctl`。�
 | `sudo etctl packages` | 检查并修复两类安装包，列出有效管理员包及普通成员包 |
 | `sudo bash install.sh join-package` | 校验通用包并打印本机路径和 SHA-256 |
 
-使用专属 `client.conf` 的管理员不经过待审批队列。按 **3** 进入「设备与业务网」，选中设备后按 **A** 授权或指定业务 IP。使用通用包的新设备在 **1**「待审批」中核对并批准。
+使用专属 `client.conf` 的管理员不经过待审批队列。在管理台按 **3** 进入「设备与业务网」，选中设备后按 **A** 授权或指定业务 IP。使用通用包的新设备在 **1**「待审批」中核对并批准。
 
 ## 两份模板
 

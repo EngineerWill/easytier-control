@@ -103,9 +103,7 @@ def start(n):
 def verify_commands(n, management_ip, business_ip=None):
     """Execute the installed commands, not the test harness's separate CLI."""
     directory = n.dir / "local-bin"
-    names = {"easytier-cli", "easytier-core", "et-biz", "et-mgmt"}
-    if n.tag == "cloud":
-        names.add("etctl")
+    names = {"easytier-cli", "easytier-core", "et-biz", "et-mgmt", "etctl"}
     verify({p.name for p in directory.iterdir()} == names, "registered commands " + n.tag)
     version = config.read(n.dir / "version.json")["version"].removeprefix("v")
 
@@ -119,10 +117,21 @@ def verify_commands(n, management_ip, business_ip=None):
         for binary in ("easytier-cli", "easytier-core"):
             result = lab.run(directory / binary, "--version")
             verify(version in result.stdout, n.tag + " native " + binary)
-        if "etctl" in names:
-            verify("queue" in lab.run(directory / "etctl", "--help").stdout, "etctl launcher")
+        help_text = lab.run(directory / "etctl", "--help").stdout
+        verify(("queue" in help_text) == (n.tag == "cloud"), "etctl permissions " + n.tag)
         mgmt = peers("et-mgmt")
         biz = peers("et-biz")
+        for which, expected in (("mgmt", management_ip), ("biz", business_ip)):
+            if expected:
+                rows = json.loads(
+                    lab.run(directory / "etctl", which, "-o", "json", "peer", timeout=12).stdout
+                )
+                verify(
+                    any(
+                        str(r.get("ipv4") or r.get("cidr")).split("/")[0] == expected for r in rows
+                    ),
+                    f"{n.tag} etctl {which} reaches the requested RPC",
+                )
         verify(management_ip in mgmt and management_ip not in biz, n.tag + " management RPC")
         if business_ip:
             verify(business_ip in biz and business_ip not in mgmt, n.tag + " business RPC")
@@ -138,6 +147,10 @@ def scenario(L):
         sentinel.listen()
     template = s.dir / "server.conf"
     command(s, "deploy", "--config", str(template), "--offline")
+    server_pid = s.jobs["service"].pid
+    (s.dir / "local-bin" / "etctl").unlink()
+    command(s, "register-cli")
+    verify(s.jobs["service"].pid == server_pid, "repair server commands without restarting")
     verify_commands(s, c["MGMT_IP"])
     data = s.dir / "data"
     admin_archive = data / "exports/admin-pc/EasyTier-Admin-admin-pc.zip"
@@ -250,6 +263,14 @@ def scenario(L):
     verify_commands(a, a.mgmt, result)
     verify_commands(b, b.mgmt, other)
     prior = a.jobs["service"].pid
+    (a.dir / "local-bin" / "etctl").unlink()
+    command(a, "register-cli")
+    verify(
+        (a.dir / "local-bin" / "etctl").is_file()
+        and a.jobs["service"].pid == prior
+        and a.ping(other),
+        "register-cli restores client menu with business link and PID intact",
+    )
     start(a)
     verify(prior == a.jobs["service"].pid, "idempotent client install")
     # Missing commands must be republished on update, not just on first installation.

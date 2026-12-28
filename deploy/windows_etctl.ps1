@@ -9,6 +9,27 @@ if (!(Test-Path -LiteralPath $cli -PathType Leaf)) {
 }
 $ports=@{mgmt=16788; biz=16789}
 $serviceName='EasyTierControl'
+$repairHint='未找到命令工具。请在新版安装包目录运行 .\install.cmd register-cli，然后重新打开终端。'
+
+function Show-ControlMenu {
+    if (!(Test-Path -LiteralPath $cli -PathType Leaf -ErrorAction SilentlyContinue)) {
+        throw $repairHint
+    }
+    while ($true) {
+        Write-Host "`nEasyTier Control · 节点查询"
+        Write-Host '  1  业务网节点'
+        Write-Host '  2  管理网节点'
+        Write-Host '  0  退出'
+        Write-Host '请选择 › ' -NoNewline
+        $choice=[Console]::ReadLine()
+        if ($null -eq $choice -or $choice -in '0','q') { return }
+        if ($choice -eq '1') { $port=$ports.biz; Write-Host '业务网节点' }
+        elseif ($choice -eq '2') { $port=$ports.mgmt; Write-Host '管理网节点' }
+        else { Write-Host '请输入菜单中的数字。'; continue }
+        & $cli -p "127.0.0.1:$port" peer
+        if ($LASTEXITCODE -ne 0) { Write-Warning '节点查询失败，请用 etctl doctor 检查本机服务和入网状态。' }
+    }
+}
 
 function Get-ControlIPv4($Row) {
     # A relay or a device waiting for approval may omit the field altogether.
@@ -55,14 +76,16 @@ function Show-ControlStatus([bool]$Doctor,[bool]$Json) {
         schema=1; ok=$false; service=[ordered]@{name=$serviceName; status=$state}
         mgmt=$null; biz=$null; issues=@(); notes=@()
     }
+    $cliReady=Test-Path -LiteralPath $cli -PathType Leaf -ErrorAction SilentlyContinue
     if (!$service) { $report.issues+='未找到 EasyTierControl 服务，请先运行安装包中的 install.cmd。' }
     elseif ($state -ne 'Running') { $report.issues+='启动服务请执行 etctl start。' }
+    elseif (!$cliReady) { $report.issues+=$repairHint }
     if (!$Json) { Write-Host "$serviceName  $state" }
     foreach ($key in 'mgmt','biz') {
         $label=if ($key -eq 'mgmt') {'管理网'} else {'业务网'}
         $port=$ports[$key]
         $report[$key]=[ordered]@{rpc="127.0.0.1:$port"; reachable=$false; ip=$null; peers=0; ipv4_peers=0}
-        if ($state -ne 'Running') { continue }
+        if ($state -ne 'Running' -or !$cliReady) { continue }
         $net=Get-ControlNetwork $port
         if (!$net) {
             $report.issues+="$label  本机 RPC 127.0.0.1:$port 暂不可用。"
@@ -119,12 +142,17 @@ function Invoke-ControlService([string]$Action, [bool]$Child) {
 }
 
 try {
-    $action=if ($args.Count) { ([string]$args[0]).ToLowerInvariant() } else {'help'}
+    $action=if ($args.Count) { ([string]$args[0]).ToLowerInvariant() } else {'menu'}
     $tail=@($args | Select-Object -Skip 1)
     switch ($action) {
+        'menu' {
+            if ($tail.Count) { throw '请直接运行 etctl。' }
+            Show-ControlMenu
+        }
         {$_ -in 'help','--help','-h','-?','/?'} {
             Write-Host @'
 EasyTier Control · Windows
+  etctl                              打开中文菜单，1 业务网节点，2 管理网节点
   etctl status / doctor              查看双网状态 / 排查连接，支持 --json
   etctl peer / route                 查看业务网节点 / 路由
   etctl mgmt peer                    查看管理网节点

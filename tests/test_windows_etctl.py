@@ -75,7 +75,7 @@ class WindowsEtctl(unittest.TestCase):
             timeout=25,
         )
 
-    def invoke(self, args, code=0, status="Running", offline="no"):
+    def invoke(self, args, code=0, status="Running", offline="no", *, keys="", extra=""):
         for shell in SHELLS:
             proc = subprocess.run(
                 [
@@ -85,9 +85,10 @@ class WindowsEtctl(unittest.TestCase):
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
-                    SERVICE + r"& .\windows_etctl.ps1 " + args + "; exit $LASTEXITCODE",
+                    SERVICE + extra + r"& .\windows_etctl.ps1 " + args + "; exit $LASTEXITCODE",
                 ],
                 cwd=self.path,
+                input=keys,
                 capture_output=True,
                 timeout=20,
                 encoding="utf-8-sig",
@@ -95,6 +96,24 @@ class WindowsEtctl(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
             yield proc.stdout + proc.stderr
+
+    def test_default_menu_dispatches_both_queries_without_elevation(self):
+        for out in self.invoke("", keys="invalid\n1\n2\n0\n"):
+            self.assertIn("请选择", out)
+            self.assertIn("请输入菜单中的数字", out)
+            self.assertEqual(out.count("-p|127.0.0.1:16789|peer"), 1)
+            self.assertEqual(out.count("-p|127.0.0.1:16788|peer"), 1)
+            self.assertNotIn("服务器管理台", out)
+            # The mock CLI exits with 17. The menu must remain available after failure.
+            self.assertIn("节点查询失败", out)
+
+    def test_doctor_reports_missing_cli_before_rpc(self):
+        for out in self.invoke("doctor --json", 1, extra="function Test-Path { $false }\n"):
+            report = json.loads(out)
+            self.assertFalse(report["ok"])
+            self.assertEqual(len(report["issues"]), 1)
+            self.assertIn("register-cli", report["issues"][0])
+            self.assertNotIn("本机 RPC", out)
 
     def test_doctor_distinguishes_relay_from_other_clients(self):
         for out in self.invoke("doctor --json"):

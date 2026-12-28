@@ -73,6 +73,7 @@ def payload(osname, prefill, server=True):
     if osname == "linux":
         names += [
             "deploy/linux_commands.py",
+            "deploy/linux_etctl.sh",
             "install.sh",
             "server.conf.example",
             "lab/linux.py",
