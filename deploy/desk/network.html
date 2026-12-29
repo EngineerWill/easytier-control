@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>业务管理 · EasyTier Control</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/network.css" />
+    <script defer src="/network.js"></script>
+  </head>
+  <body data-console="__NATIVE_PORT__" class="network-page">
+    <header>
+      <nav>
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="#075e58" stroke="none" />
+            <path d="M9 21 17 9 24 21Z" stroke="#a9f0d8" />
+            <g fill="white" stroke="none">
+              <circle cx="9" cy="21" r="3" />
+              <circle cx="17" cy="9" r="3" />
+              <circle cx="24" cy="21" r="3" />
+            </g></svg
+          >EasyTier <span>Control</span>
+        </div>
+        <div class="control-nav">
+          <a href="/">设备审批</a
+          ><a class="web" target="_blank" rel="noopener noreferrer">网络控制台 ↗</a>
+        </div>
+      </nav>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <div class="eyebrow"><span class="dot"></span>管理网 / 网络运维</div>
+          <h1>业务管理</h1>
+          <p>通过管理网查看设备和业务连接。单独重启业务实例不会重启管理服务。</p>
+        </div>
+        <div class="updated">
+          <span id="sync" class="clock" role="status">正在连接…</span
+          ><button id="refresh">刷新</button>
+        </div>
+      </section>
+      <div id="notice" role="status" hidden></div>
+      <section class="login" id="login" hidden>
+        <h2>请先登录网络控制台</h2>
+        <p>请在同一浏览器登录，再返回这里。只有本站管理员可以操作。</p>
+        <a class="web btn" target="_blank" rel="noopener noreferrer">前往登录 ↗</a>
+      </section>
+      <div id="workspace" hidden>
+        <section class="overview" aria-label="业务网络概况">
+          <article>
+            <h2>业务网段</h2>
+            <strong id="cidr">—</strong>
+            <p id="cidr-detail">—</p>
+          </article>
+          <article>
+            <h2>业务中继</h2>
+            <strong id="relay">—</strong>
+            <p id="relay-detail">—</p>
+          </article>
+          <article>
+            <h2>业务密钥</h2>
+            <strong id="key">—</strong>
+            <p id="key-detail">—</p>
+          </article>
+          <article>
+            <h2>管理回报</h2>
+            <strong id="online">—</strong>
+            <p id="online-detail">—</p>
+          </article>
+        </section>
+        <section class="panel settings">
+          <div>
+            <h2>网络变更</h2>
+            <p id="last">变更前自动备份。离线设备会在重连后接收最新配置。</p>
+          </div>
+          <div class="control-actions">
+            <button id="recover" hidden>处理未完成的变更</button>
+            <button id="restore-key" hidden>恢复中继密钥</button>
+            <button id="restart-relay">重启中继</button>
+            <button id="rollback">回退配置</button>
+            <button id="rotate-key">换业务密钥</button>
+            <button class="btn" id="subnet">更换网段</button>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="tools">
+            <h2>已登记设备 <span id="count"></span></h2>
+            <div class="search">
+              <input
+                id="query"
+                type="search"
+                placeholder="搜索设备名或 IP"
+                aria-label="搜索设备名或 IP"
+              />
+            </div>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备 / 控制程序</th>
+                  <th>管理回报</th>
+                  <th>分配地址</th>
+                  <th>实际业务 IP</th>
+                  <th>其他终端</th>
+                  <th>业务实例</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="empty" hidden><h2>没有匹配的设备</h2></div>
+        </section>
+        <footer>
+          显示最近 30
+          秒内的设备回报。未升级的终端可能仍能通信，但无法检查路由或执行管理操作。已分配的地址不能代替实际连通性检查。
+        </footer>
+      </div>
+    </main>
+    <dialog id="confirm" aria-labelledby="question" aria-describedby="hint">
+      <form id="confirm-form" method="dialog">
+        <h2 id="question"></h2>
+        <p id="hint"></p>
+        <label id="cidr-label" hidden
+          >新业务网段<input
+            id="next"
+            placeholder="例如 10.88.20.0/24"
+            maxlength="18"
+            autocomplete="off"
+        /></label>
+        <label id="verify-label"
+          ><span id="verify-text"></span><input id="verify" autocomplete="off" spellcheck="false"
+        /></label>
+        <div class="actions">
+          <button id="cancel" type="button" autofocus>取消</button
+          ><button class="btn" id="accept" disabled>确认</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

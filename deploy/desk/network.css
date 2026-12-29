@@ -1,0 +1,231 @@
+.control-nav,
+.control-actions,
+.updated {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.control-nav {
+  gap: 24px;
+}
+.control-nav a {
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--teal);
+}
+.control-nav a:hover {
+  text-decoration: underline;
+}
+.network-page main,
+.network-page nav {
+  width: min(1200px, 94%);
+}
+.network-page .intro {
+  margin-bottom: 24px;
+}
+.network-page .overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.network-page article {
+  padding: 21px 22px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+.network-page article h2 {
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.network-page article strong {
+  display: block;
+  font-size: clamp(18px, 2vw, 25px);
+  font-weight: 650;
+  margin: 10px 0 4px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.network-page .good {
+  color: var(--teal);
+}
+.network-page .problem {
+  color: var(--red);
+}
+.network-page .warning {
+  color: #92550a;
+}
+.network-page article p,
+.network-page .settings p {
+  font-size: 13px;
+}
+.network-page .settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 19px 22px;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.network-page .settings h2 {
+  margin-bottom: 4px;
+}
+.network-page .control-actions {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.network-page .control-actions button {
+  padding-inline: 13px;
+}
+.network-page .search input,
+.network-page dialog input {
+  padding-inline: 12px;
+}
+.network-page .tools #count {
+  color: var(--muted);
+  font-size: 14px;
+}
+.network-page td,
+.network-page th {
+  padding-inline: 16px;
+}
+.network-page td {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.network-page td .actions {
+  gap: 6px;
+}
+.network-page td button {
+  font-size: 13px;
+  padding-inline: 10px;
+}
+.network-page .meta {
+  margin-top: 4px;
+}
+.network-page .ip {
+  font-family: Consolas, monospace;
+}
+.network-page dialog {
+  width: min(440px, 94%);
+  max-height: 90vh;
+  overflow: auto;
+}
+.network-page dialog label {
+  display: block;
+  font-size: 13px;
+  margin-top: 18px;
+  color: var(--muted);
+}
+.network-page dialog input {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 15px;
+}
+.network-page button:disabled {
+  cursor: not-allowed;
+}
+.network-page button:disabled:hover {
+  background: inherit;
+}
+.network-page .btn:disabled:hover {
+  background: var(--teal);
+}
+.network-page #notice {
+  margin-bottom: 16px;
+}
+.network-page .clock {
+  white-space: nowrap;
+}
+@media (max-width: 960px) {
+  .network-page .overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+  .network-page article {
+    padding: 14px 16px;
+  }
+  .network-page .settings {
+    padding: 15px;
+  }
+  .network-page td {
+    padding: 0 !important;
+    min-width: 0;
+    text-align: left !important;
+    overflow-wrap: anywhere;
+  }
+  .network-page td:nth-child(even) {
+    text-align: right !important;
+  }
+  .network-page td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font:
+      12px/1.65 "Microsoft YaHei",
+      sans-serif;
+  }
+  .network-page td:first-child,
+  .network-page td:last-child {
+    grid-column: 1/-1;
+  }
+  .network-page td:last-child .actions {
+    justify-content: flex-start;
+  }
+  .network-page tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .network-page .tools {
+    flex-wrap: wrap;
+    padding: 16px;
+  }
+  .network-page .tools .search {
+    margin: 0;
+  }
+  .network-page .intro {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .network-page .updated {
+    justify-content: space-between;
+    width: 100%;
+  }
+}
+@media (max-width: 520px) {
+  .control-nav {
+    gap: 11px;
+  }
+  .control-nav a {
+    font-size: 12px;
+  }
+  .network-page article p {
+    font-size: 12px;
+  }
+  .network-page .control-actions {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    width: 100%;
+  }
+  .network-page .control-actions button {
+    width: 100%;
+    padding-inline: 5px;
+    font-size: 13px;
+  }
+  .network-page .overview #cidr {
+    font-size: 16px;
+  }
+  .network-page .brand {
+    font-size: 15px;
+  }
+  .network-page .settings p {
+    line-height: 1.75;
+  }
+  .network-page .control-actions #recover {
+    grid-column: 1/-1;
+  }
+}

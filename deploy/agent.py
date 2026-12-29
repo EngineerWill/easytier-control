@@ -21,6 +21,7 @@ APP = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP))
 sys.path.insert(1, str(APP.parent / "lab"))
 from config import DESK_PORT, JOIN_PORT, LOOPBACK, Problem, read, save
+from management import Device, INTERVAL
 from renewal import Agent, Authority, Grant, Refused, Retry
 
 if os.name != "nt":
@@ -154,6 +155,8 @@ class Runtime:
         self.bin = self.home / "bin"
         self.jobs = {}
         self.retry = {}
+        self.business_lock = threading.Lock()
+        self.loop = None
         self.config_links = set()
         self.last_error = ""
         self.cap = asyncio.Semaphore(192)
@@ -162,15 +165,19 @@ class Runtime:
         if self.server:
             import desk
             from admission import Applications
+            from controller import Controller
 
             self.desk = desk
             self.apps = Applications(self.home, self.data, self.cfg, self.cli)
             self.keys = read(self.data / "secrets.json")
             self.tls = ctx_server(self.data)
             self.mutex = threading.Lock()
+            self.control = Controller(self, tool)
+            self.apps.control = self.control
         else:
             self.tls = ctx_client(self.data)
             self.agent = Agent(self.data / "lease.json", self.exchange, self.change_lease)
+            self.control = Device(self, tool)
 
     def live(self, name):
         return name in self.jobs and self.jobs[name].poll() is None
@@ -313,6 +320,37 @@ class Runtime:
             ]
             self.spawn("biz", cmd)
 
+    def reconnect_config(self):
+        """Close only the local configuration stream so the official core reconnects."""
+
+        def close():
+            for stream in list(self.config_links):
+                stream.close()
+
+        if self.loop and not self.stop.is_set():
+            self.loop.call_soon_threadsafe(close)
+        else:
+            raise Retry("stopping")
+
+    def restart_business(self, key=None):
+        # Never restart the management instance or Web when applying a business change.
+        with self.business_lock:
+            if self.stop.is_set():
+                raise Retry("stopping")
+            if self.server and key is not None:
+                self.keys["biz_key"] = key
+            self.kill("biz")
+            self.biz()
+
+            def check():
+                if not self.live("biz"):
+                    raise Problem("业务实例提前退出。")
+                if self.server and not ready(self.cfg["BUSINESS_PORT"]):
+                    return False
+                return tool(self.bin, LOOPBACK["BIZ"], "peer")
+
+            wait(check, self.stop, 25)
+
     def web(self):
         self.spawn(
             "web",
@@ -339,7 +377,7 @@ class Runtime:
     def cli(self, *args):
         return credentials(self.bin, *args)
 
-    def wait_server(self):
+    def wait_server(self, *, established=False):
         """Supervise the initial startup before provisioning any accounts or grants."""
         jobs = (
             ("mgmt", "管理网", self.mgmt),
@@ -350,8 +388,15 @@ class Runtime:
             ("Web 控制台", LOOPBACK["WEB"]),
             ("配置下发", LOOPBACK["RAW"]),
             ("管理网入口", self.cfg["MGMT_PORT"]),
-            ("业务中继", self.cfg["BUSINESS_PORT"]),
         )
+        rpc = [("管理网", LOOPBACK["MGMT"])]
+        if established:
+            # After provisioning, expose the private recovery UI even if the
+            # relay is not ready. The installer still requires full health.
+            jobs = tuple(job for job in jobs if job[0] != "biz")
+        else:
+            listeners += (("业务中继", self.cfg["BUSINESS_PORT"]),)
+            rpc.append(("业务网", LOOPBACK["BIZ"]))
         retried = set()
         waiting = "服务进程"
 
@@ -373,7 +418,7 @@ class Runtime:
                 waiting = f"{label} TCP {port}"
                 if not ready(port):
                     return False
-            for label, port in (("管理网", LOOPBACK["MGMT"]), ("业务网", LOOPBACK["BIZ"])):
+            for label, port in rpc:
                 waiting = f"{label}本机 RPC {port}"
                 if not tool(self.bin, port, "peer"):
                     return False
@@ -386,10 +431,19 @@ class Runtime:
 
     def prepare_server(self):
         c = self.cfg
+        established = (self.data / "initialized").is_file() and (
+            self.data / "business.json"
+        ).is_file()
         self.mgmt()
-        self.biz()
+        try:
+            self.biz()
+        except OSError:
+            if not established:
+                raise
+            self.retry["biz"] = time.monotonic() + 5
+            log("业务中继暂时无法启动，保留管理服务并重试。")
         self.web()
-        self.wait_server()
+        self.wait_server(established=established)
         if not (self.data / "business.json").exists():
             try:
                 Web(self.data).bootstrap(c)
@@ -406,6 +460,10 @@ class Runtime:
                         if not (self.data / "devices" / name / "identity.json").is_file():
                             enroll(self.data, self.cli, name, k == "ADMIN_DEVICES")
                 save(self.data / "initialized", {"ok": True})
+        self.control.recover()
+        if self.control.pending.exists():
+            log("变更记录待恢复，请在业务管理页核对。新申请及下载暂缓。")
+            return
         try:
             self.apps.init_package()
         except (Problem, Retry, OSError, sp.TimeoutExpired):
@@ -473,6 +531,8 @@ class Runtime:
                 return
             async with self.cap:
                 if not self.server:
+                    if not await asyncio.to_thread(self.delivery_ready):
+                        return
                     await bridge(
                         r, w, self.ip, self.cfg["CONFIG_PORT"], self.tls, self.config_links
                     )
@@ -486,6 +546,12 @@ class Runtime:
                         response = await asyncio.to_thread(
                             self.authorize, auth, fp, src, msg["action"], msg["claimed"]
                         )
+                        if response["state"] == "confirmed" and "report" in msg:
+                            response["control"] = self.control.report(auth, msg["report"])
+                        if response["state"] == "confirmed" and msg.get("preflight") is True:
+                            if self.control.pending.exists():
+                                raise Retry("site operation in progress")
+                            response["business_cidr"] = self.cfg["BUSINESS_CIDR"]
                     except Refused:
                         response = {"state": "denied"}
                     except (Retry, OSError, sp.TimeoutExpired):
@@ -495,7 +561,7 @@ class Runtime:
                 elif kind == "CONFIG_PORT":
                     await bridge(r, w, "127.0.0.1", LOOPBACK["RAW"])
                 elif kind == "HTTPS_PORT":
-                    await bridge(r, w, "127.0.0.1", LOOPBACK["WEB"])
+                    await self.desk.native(self.apps, r, w, fp)
         except (
             OSError,
             ValueError,
@@ -503,6 +569,7 @@ class Runtime:
             TypeError,
             Refused,
             Retry,
+            Problem,
             asyncio.TimeoutError,
             sp.TimeoutExpired,
         ):
@@ -510,11 +577,25 @@ class Runtime:
         finally:
             w.close()
 
-    def exchange(self, action, claimed):
+    def delivery_ready(self):
+        if self.agent.state["phase"] != "active":
+            return False
+        response = self.exchange("confirm", self.agent.current.credential_id, preflight=True)
+        # v1.0 controllers send only a confirmation; their existing clients keep working.
+        if "business_cidr" not in response:
+            return not self.control.blocked
+        return self.control.sync_subnet(response["business_cidr"])
+
+    def exchange(self, action, claimed, *, report=None, preflight=False):
         with socket.create_connection((self.ip, self.cfg["RENEW_PORT"]), timeout=10) as sock:
             with self.tls.wrap_socket(sock, server_hostname=self.ip) as link:
                 link.settimeout(30)
-                link.sendall(json.dumps(dict(action=action, claimed=claimed)).encode() + b"\n")
+                msg = dict(action=action, claimed=claimed)
+                if report is not None:
+                    msg["report"] = report
+                if preflight:
+                    msg["preflight"] = True
+                link.sendall(json.dumps(msg).encode() + b"\n")
                 with link.makefile("rb") as stream:
                     return _renewal_reply(action, stream.readline(8192))
 
@@ -527,18 +608,29 @@ class Runtime:
         wait(self.linked, self.stop, 35)
 
     def health(self):
-        if not self.live("mgmt") or not self.live("biz"):
+        if not self.live("mgmt"):
             return False
         if self.server:
             return (
                 self.live("web")
+                and self.live("biz")
                 and ready(LOOPBACK["WEB"])
                 and ready(LOOPBACK["RAW"])
                 and ready(self.cfg["BUSINESS_PORT"])
+                and bool(tool(self.bin, LOOPBACK["BIZ"], "peer"))
             )
-        if not self.config_links or not self.linked() or not ready(LOOPBACK["BIZ"]):
+        if not self.linked():
             return False
-        return self.exchange("confirm", self.agent.current.credential_id)["state"] == "confirmed"
+        # Recovery commands must work even when the business core or its RPC is down.
+        active = self.agent.state["phase"] == "active"
+        response = self.exchange(
+            "confirm",
+            self.agent.current.credential_id,
+            report=self.control.report() if active else None,
+        )
+        if active:
+            self.control.apply(response.get("control"))
+        return bool(self.live("biz") and self.config_links and ready(LOOPBACK["BIZ"]))
 
     async def process_requests(self):
         while not self.stop.is_set():
@@ -549,6 +641,7 @@ class Runtime:
             await asyncio.sleep(3)
 
     async def run(self):
+        self.loop = asyncio.get_running_loop()
         listeners = []
         local = contextlib.AsyncExitStack()
         worker = None
@@ -594,8 +687,21 @@ class Runtime:
                 ):
                     if not self.live(name) and time.monotonic() >= self.retry.get(name, 0):
                         self.ready_file.unlink(missing_ok=True)
+                        if name == "biz":
+                            if not self.business_lock.acquire(blocking=False):
+                                continue
+                            try:
+                                if not self.live("biz"):
+                                    launch()
+                            except OSError:
+                                self.retry[name] = time.monotonic() + 10
+                                log("业务进程启动失败，保留管理连接。")
+                                continue
+                            finally:
+                                self.business_lock.release()
+                        else:
+                            launch()
                         log("重新启动 " + name)
-                        launch()
                 if time.monotonic() >= tick_at and not self.server:
                     # Wait for the outbound management route before the first renewal poll.
                     # If a previous activation failed, let the renewal state machine repair it.
@@ -609,7 +715,16 @@ class Runtime:
                 if time.monotonic() >= check_at:
                     try:
                         ok = await asyncio.to_thread(self.health)
-                    except (OSError, Refused, Retry, sp.TimeoutExpired, ValueError):
+                    except (
+                        OSError,
+                        Refused,
+                        Retry,
+                        sp.TimeoutExpired,
+                        ValueError,
+                        Problem,
+                        KeyError,
+                        TypeError,
+                    ):
                         ok = False
                     if ok:
                         save(
@@ -618,7 +733,8 @@ class Runtime:
                         )
                     else:
                         self.ready_file.unlink(missing_ok=True)
-                    check_at = time.monotonic() + (45 if ok else 3)
+                    period = INTERVAL if not self.server and self.control.enabled else 45
+                    check_at = time.monotonic() + (period if ok else 3)
                 await asyncio.sleep(0.8)
         finally:
             for listener in listeners:

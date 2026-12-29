@@ -15,14 +15,15 @@ function element(tag) {
   return {
     tag,
     children: [],
+    dataset: {},
     value: "",
     textContent: "",
     classList: { toggle() {} },
     append(...children) {
       this.children.push(...children);
     },
-    replaceChildren() {
-      this.children = [];
+    replaceChildren(...children) {
+      this.children = children;
     },
     addEventListener(event, callback) {
       this[event] = callback;
@@ -66,9 +67,10 @@ const snapshot = {
 };
 const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 
-async function openDesk(first = response(snapshot)) {
+async function openDesk(first = response(snapshot), network = false) {
+  const markup = network ? asset("network.html") : html;
   const elements = Object.fromEntries(
-    [...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, element("div")]),
+    [...markup.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, element("div")]),
   );
   const page = {
     ...elements,
@@ -85,7 +87,7 @@ async function openDesk(first = response(snapshot)) {
     querySelectorAll: () => [page.web],
     addEventListener() {},
   };
-  await runInNewContext(source, {
+  await runInNewContext(network ? asset("network.js") : source, {
     document,
     URL,
     AbortController,
@@ -229,4 +231,105 @@ test("expired and paused packages show different remedies", async () => {
   await rotate;
   assert.equal(page.calls[2].path, "/api/rotate");
   assert.equal(page.download.hidden, false);
+});
+
+const managedDevice = {
+  id: "user-1",
+  name: "test-machine",
+  version: "v1.1.0",
+  member: true,
+  fresh: true,
+  age: 4,
+  running: true,
+  connected: true,
+  ip: "10.240.62.2",
+  assigned: "10.240.62.2",
+  peers: 1,
+  cidr: "10.240.62.0/24",
+};
+const overview = {
+  revision: "first",
+  cidr: "10.240.62.0/24",
+  web_cidr: "10.240.62.0/24",
+  running: true,
+  matches: true,
+  secure: true,
+  relay_peers: 1,
+  rollback: false,
+  devices: [
+    managedDevice,
+    { ...managedDevice, id: "second", name: "other-pc", fresh: false, age: 49 },
+  ],
+};
+const submit = (page) => page["confirm-form"].onsubmit({ preventDefault() {} });
+const enter = (page, word) => {
+  page.verify.value = word;
+  page.verify.oninput();
+};
+
+test("operations require a session and disable stale or offline rows", async () => {
+  const page = await openDesk(response(overview), true);
+  assert.equal(page.buttons().length, 4);
+  assert.equal(!!page.buttons()[0].disabled, false);
+  assert.ok(page.buttons()[2].disabled);
+  page.replies.push(response({}, 503), response({}, 401));
+  await page.poll();
+  assert.equal(page.subnet.disabled, true);
+  assert.ok(page.buttons().every((b) => b.disabled));
+  await page.refresh.onclick();
+  assert.equal(page.workspace.hidden, true);
+  assert.equal(page.rows.children.length, 0);
+});
+
+test("device restart preserves the chosen identity while the dialog is open", async () => {
+  const page = await openDesk(response(overview), true);
+  page.buttons()[1].onclick();
+  assert.match(page.hint.textContent, /test-machine/);
+  enter(page, "restart");
+  await submit(page);
+  await page.poll();
+  assert.equal(page.calls.length, 1);
+  enter(page, "RESTART");
+  page.replies.push(response({ ok: true }), response(overview));
+  await submit(page);
+  assert.deepEqual(JSON.parse(page.calls[1].body), {
+    action: "restart",
+    confirm: "restart",
+    device: managedDevice.id,
+    revision: "first",
+  });
+  assert.equal(page.calls[1].path, "/api/control");
+});
+
+test("subnet conflict never reports success or repeats a write", async () => {
+  const page = await openDesk(response(overview), true);
+  page.subnet.onclick();
+  enter(page, "CHANGE");
+  assert.ok(page.accept.disabled);
+  page.next.value = "10.126.126.0/24";
+  page.next.oninput();
+  page.replies.push(response({ message: "路由冲突" }, 409), response(overview), response(overview));
+  await submit(page);
+  await page.poll();
+  assert.equal(page.calls.filter((x) => x.method === "POST").length, 1);
+  assert.equal(page.cidr.textContent, overview.cidr);
+  assert.match(page.notice.textContent, /路由冲突/);
+});
+
+test("key mismatch offers controlled recovery without exposing a secret", async () => {
+  const page = await openDesk(response({ ...overview, matches: false }), true);
+  assert.equal(page["restore-key"].hidden, false);
+  assert.equal(page["rotate-key"].disabled, true);
+  page["restore-key"].onclick();
+  assert.match(page.hint.textContent, /泄露/);
+  enter(page, "RESTORE");
+  page.replies.push(response({ ok: true }), response(overview));
+  await submit(page);
+  assert.deepEqual(JSON.parse(page.calls[1].body), {
+    action: "restore-key",
+    confirm: "restore-key",
+    revision: "first",
+  });
+  assert.equal(page["restore-key"].hidden, true);
+  assert.equal(page.key.textContent, "已对齐");
 });

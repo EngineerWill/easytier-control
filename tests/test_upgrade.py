@@ -249,6 +249,9 @@ class UpgradeTests(unittest.TestCase):
             {"omit": "EasyTier-Server/server.conf"},
             {"omit": u.CONTROL + "deploy/desk/desk.js"},
             {"omit": u.CONTROL + "deploy/business.py"},
+            {"omit": u.CONTROL + "deploy/management.py"},
+            {"omit": u.CONTROL + "deploy/controller.py"},
+            {"omit": u.CONTROL + "deploy/desk/network.js"},
             {"omit": u.CONTROL + "install.cmd"},
             {"empty": u.CONTROL + u.ENTRY},
         ):

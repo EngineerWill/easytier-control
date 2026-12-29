@@ -42,12 +42,23 @@ class DeploymentPackage(TestCase):
             self.assertEqual(z.read("EasyTier-Server/server.conf"), b"PUBLIC_HOST=192.0.2.7\n")
             self.assertIn("EasyTier-Server/app/deploy/admin_packages.py", names)
             self.assertIn("EasyTier-Server/app/deploy/business.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/controller.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/management.py", names)
+            self.assertIn("EasyTier-Server/app/lab/managed.py", names)
+            self.assertFalse(any("demo" in s.lower() or "preview" in s.lower() for s in names))
             self.assertEqual(
                 [k for k in names if k.endswith((".conf", ".json", ".crt", ".pem", ".key"))],
                 ["EasyTier-Server/server.conf"],
             )
             self.assertNotIn(b"\r", z.read("EasyTier-Server/install.sh"))
-            for name in ("index.html", "style.css", "desk.js"):
+            for name in (
+                "index.html",
+                "style.css",
+                "desk.js",
+                "network.html",
+                "network.css",
+                "network.js",
+            ):
                 self.assertNotIn(b"\r", z.read("EasyTier-Server/app/deploy/desk/" + name))
         package.client_base(self.home / "test.zip")
         with zipfile.ZipFile(self.home / "test.zip") as z:
@@ -58,6 +69,9 @@ class DeploymentPackage(TestCase):
             self.assertIn("easytier-control/payload/deploy/setup.py", z.namelist())
             self.assertNotIn("easytier-control/payload/deploy/admin_packages.py", z.namelist())
             self.assertNotIn("easytier-control/payload/deploy/business.py", z.namelist())
+            self.assertIn("easytier-control/payload/deploy/management.py", z.namelist())
+            self.assertNotIn("easytier-control/payload/deploy/controller.py", z.namelist())
+            self.assertFalse(any("/desk/" in name for name in z.namelist()))
             self.assertTrue(z.read("easytier-control/install.ps1").startswith(b"\xef\xbb\xbf"))
 
     def test_mismatched_site_or_explicit_change_not_overwritten(self):

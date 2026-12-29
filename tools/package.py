@@ -117,6 +117,7 @@ def payload(osname, prefill, server=True):
             names += [
                 "lab/deployment.py",
                 "lab/onboarding.py",
+                "lab/managed.py",
                 H11,
                 "vendor/h11/LICENSE.txt",
                 "vendor/h11/README.md",

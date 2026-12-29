@@ -36,6 +36,7 @@ RUN_FILES = (
     "deploy/config.py",
     "deploy/platform_ops.py",
     "deploy/agent.py",
+    "deploy/management.py",
     "deploy/authority.py",
     "deploy/firewall.py",
     "deploy/winservice.py",
@@ -52,6 +53,7 @@ SERVER_FILES = (
     "tools/package.py",
     "tools/server-install.sh",
     "deploy/desk.py",
+    "deploy/controller.py",
     "deploy/admission.py",
     *SERVER_MAINTENANCE,
     "deploy/local_admin.py",
@@ -61,6 +63,9 @@ SERVER_FILES = (
     "deploy/desk/index.html",
     "deploy/desk/style.css",
     "deploy/desk/desk.js",
+    "deploy/desk/network.html",
+    "deploy/desk/network.css",
+    "deploy/desk/network.js",
 )
 
 

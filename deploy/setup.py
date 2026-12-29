@@ -131,6 +131,7 @@ def write_app(app):
     for name in (
         "config.py",
         "agent.py",
+        "management.py",
         "authority.py",
         "firewall.py",
         "winservice.py",
@@ -152,6 +153,8 @@ def write_portal(app):
     package = server_packager()
     for name in (
         "desk.py",
+        "controller.py",
+        "business.py",
         "admission.py",
         "local_admin.py",
         "inventory.py",
@@ -162,7 +165,7 @@ def write_portal(app):
         shutil.copyfile(HERE / name, app / name)
     (app / "etctl.py").chmod(0o700)
     (app / "desk").mkdir()
-    for name in ("index.html", "style.css", "desk.js"):
+    for name in ("index.html", "style.css", "desk.js", "network.html", "network.css", "network.js"):
         shutil.copyfile(HERE / "desk" / name, app / "desk" / name)
     shutil.copyfile(REPO / package.H11, app / "h11.whl")
     package.client_base(app / "join-base.zip")
