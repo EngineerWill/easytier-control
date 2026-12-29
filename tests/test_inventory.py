@@ -1,6 +1,7 @@
 """Read-only device inventory tests. All API calls are mocked."""
 
 # ruff: noqa: E402
+import hashlib
 import json
 import sys
 import tempfile
@@ -8,10 +9,12 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "lab")]
+import agent
+import authority
 import config
 import inventory
 from renewal import Retry
@@ -118,6 +121,25 @@ class InventoryTests(TestCase):
         self.assertIsNone(user["business_ip"])
         self.assertIsNone(user["business_online"])
 
+    def test_manual_address_cannot_reuse_another_members_cidr(self):
+        config.save(self.data / "secrets.json", {})
+        config.save(self.data / "settings.json", {"network": {"BUSINESS_CIDR": "10.240.62.0/24"}})
+        web = authority.Web(self.data)
+        self.machines["machines"][:0] = [
+            {"info": {"machine_id": "malformed"}},
+            {"info": {"machine_id": {"part1": -1}}},
+        ]
+        for field in ("allocated_ipv4", "virtual_ipv4"):
+            member = {"device_id": self.user, field: "10.240.62.8/24"}
+            with (
+                self.subTest(field=field),
+                patch.object(web, "login"),
+                patch.object(web, "api", side_effect=[self.machines, {"members": [member]}]) as api,
+            ):
+                with self.assertRaisesRegex(config.Problem, "其他设备"):
+                    web.approve("admin", "10.240.62.8")
+                self.assertEqual([c.args[0] for c in api.call_args_list], ["GET", "GET"])
+
     def test_unavailable_sources_do_not_claim_devices_are_offline_or_revoked(self):
         self.web.login.side_effect = config.Problem("private-api-detail")
         self.peers.side_effect = Retry("private-cli-detail")
@@ -139,3 +161,40 @@ class InventoryTests(TestCase):
         self.assertIsNone(admin["registered"])
         self.assertTrue(admin["member"])
         self.assertTrue(admin["online"])
+
+    def test_partial_machine_list_keeps_valid_rows_and_marks_others_unknown(self):
+        self.machines["machines"].insert(0, {"info": {"machine_id": "not-a-uuid"}})
+        result = inventory.snapshot(self.home)
+        admin, user = result["devices"]
+        self.assertTrue(admin["registered"])
+        self.assertIsNone(user["registered"])
+        self.assertEqual(len(result["warnings"]), 1)
+
+    def test_bad_neighbor_record_does_not_break_a_valid_admin_certificate(self):
+        runtime = agent.Runtime.__new__(agent.Runtime)
+        runtime.data = self.data
+        peer = Mock()
+        tls = Mock()
+        tls.getpeercert.return_value = b"test browser"
+        peer.get_extra_info.side_effect = {
+            "peername": ("10.240.61.2", 31400),
+            "ssl_object": tls,
+        }.get
+        ident = self.data / "devices/admin/identity.json"
+        auth = ident.with_name("authority.json")
+        fingerprint = hashlib.sha256(tls.getpeercert.return_value).hexdigest()
+        config.save(ident, config.read(ident) | {"browser": fingerprint})
+        record = config.read(auth) | {
+            "address": "10.240.61.2",
+            "identity": "service fingerprint",
+            "group": "admins",
+        }
+        config.save(auth, record)
+        bad = self.data / "devices/laptop/identity.json"
+        config.write(bad, "bad json")
+        with patch.object(Path, "glob", return_value=[bad, ident]):
+            self.assertEqual(runtime.peer(peer, "DESK")[1], fingerprint)
+            for change in ({"group": "ordinary"}, {"enabled": False}, {"address": "10.240.61.9"}):
+                config.save(auth, record | change)
+                with self.assertRaises(agent.Refused):
+                    runtime.peer(peer, "DESK")

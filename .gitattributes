@@ -1,4 +1,5 @@
 * text=auto
+.editorconfig text eol=lf
 VERSION text eol=lf
 *.zip binary
 *.whl binary
@@ -8,6 +9,7 @@ vendor/easytier/v2.7.2/SHA256SUMS text eol=lf
 *.svg text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
+ruff.toml text eol=lf
 *.md text eol=lf
 *.html text eol=lf
 *.css text eol=lf

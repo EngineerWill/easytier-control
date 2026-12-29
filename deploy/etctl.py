@@ -25,9 +25,10 @@ from config import Problem, read
 STATES = {
     "pending": "待审批",
     "approved": "已批准，等待领取",
-    "offered": "凭据换发中",
+    "offered": "等待确认领取",
     "received": "同步业务网中",
-    "active": "已授权业务网",
+    # Request history is not updated if an operator later withdraws access.
+    "active": "已完成入网",
     "rejected": "已拒绝",
     "expired": "已过期",
     "review": "需人工检查",
@@ -87,7 +88,7 @@ class Console:
             raise Problem("终端管理台仅支持服务器角色。")
         self.network = state["network"]
         if not host.running():
-            raise Problem("请先执行 sudo bash install.sh start。")
+            raise Problem("服务未运行。请先执行 sudo etctl start。")
 
     def queue(self):
         return local_admin.request(self.home, "snapshot")
@@ -153,12 +154,14 @@ def report(args, console):
         if data["paused"]:
             print("接入凭据正在恢复，审批暂停。")
         print(("全部记录" if args.all else "待审批") + f"  {len(rows)} 条")
+        if args.all:
+            print("这里只显示申请进度。当前权限和业务 IP 请用 sudo etctl devices 查看。")
         for r in rows:
             print(f"{r['name']}  {r['label']}  {r['platform']}  {r['code']}  {STATES[r['state']]}")
             print(f"  申请 {stamp(r['created'])}  更新 {stamp(r['updated'])}", end="")
             print(f"  到期 {stamp(r['expires'])}" if r["state"] == "pending" else "")
         if not rows:
-            print("没有匹配的申请。专属配置设备请用 devices 查看。")
+            print("没有匹配的申请。专属配置设备请用 sudo etctl devices 查看。")
     else:
         print(f"已签发设备  {len(rows)} 台")
         for r in rows:
@@ -183,7 +186,7 @@ def main(argv=None):
     os.umask(0o077)
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     parser = argparse.ArgumentParser(
-        description="EasyTier Control 服务器管理（默认进入终端管理台）"
+        prog="sudo etctl", description="EasyTier Control 服务器管理（tui 进入终端管理台）"
     )
     commands = parser.add_subparsers(dest="action")
     commands.add_parser("tui", help="交互管理台")

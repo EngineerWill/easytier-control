@@ -55,7 +55,7 @@ def wait(f, tag, sec=16):
 def free_ports(n):
     with contextlib.ExitStack() as stack:
         ports = []
-        for i in range(n):
+        for _ in range(n):
             s = stack.enter_context(socket.socket())
             s.bind(("127.0.0.1", 0))
             ports.append(s.getsockname()[1])

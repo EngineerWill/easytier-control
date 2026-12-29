@@ -1,6 +1,7 @@
 """Private intake tests. No network, system services, local deployment data or real keys."""
 
 # ruff: noqa: E402
+import base64
 import contextlib
 import json
 import sys
@@ -17,6 +18,7 @@ import admission
 import authority
 import config
 import join
+from renewal import Retry
 
 import release
 
@@ -60,6 +62,53 @@ class IntakeTests(TestCase):
     def decide(self, action="approve"):
         row = self.apply()
         self.apps.decide(self.req["id"], row["code"], action, "operator")
+        return row["name"]
+
+    def prepare_issuer(self):
+        network = config.routing(
+            config.SERVER_DEFAULTS | {"PUBLIC_HOST": "198.18.0.1", "OFFLINE": True}
+        )
+        config.save(self.root / "settings.json", {"network": network})
+        config.save(self.root / "secrets.json", {"mgmt_name": "etctl-" + "a" * 16})
+        (self.root / "devices").mkdir()
+        config.write(self.root / "pki" / "ca.crt", "test certificate")
+        self.issued = set()
+        self.refuse_cleanup = False
+
+        def cli(command, *args):
+            if command == "generate":
+                key = args[args.index("--credential-id") + 1]
+                self.issued.add(key)
+                return dict(
+                    credential_id=key,
+                    expiry_unix=self.now + 3600,
+                    credential_secret=base64.b64encode(b"g" * 32).decode(),
+                )
+            if command == "list":
+                return {
+                    "credentials": [
+                        {"credential_id": key, "expiry_unix": 4_000_000_000} for key in self.issued
+                    ]
+                }
+            if command == "peers":
+                return self.cli.return_value
+            if command == "revoke":
+                if not self.refuse_cleanup:
+                    self.issued.discard(args[0])
+                return {"success": True}
+            raise AssertionError(command)
+
+        def make_pki(folder, name, usage):
+            config.write(folder / (name + ".key"), "temporary key")
+            config.write(
+                folder / (name + ".crt"),
+                "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n",
+            )
+
+        self.cli.side_effect = cli
+        fake_pki = patch.object(authority, "make_pki", make_pki)
+        fake_pki.start()
+        self.addCleanup(fake_pki.stop)
 
     def test_no_admin_or_unknown_input(self):
         for updates in (
@@ -74,7 +123,7 @@ class IntakeTests(TestCase):
             with self.subTest(updates=updates), self.assertRaises(config.Problem):
                 self.apply(**updates)
         with self.assertRaises(config.Problem):
-            authority.enroll(self.root, self.cli, "user", admin=True, automatic=True)
+            authority.enroll(self.root, self.cli, "user", admin=True, request_id=self.req["id"])
         self.assertEqual([], list(self.apps.records()))
 
     def test_only_current_intake_and_reserved_pool(self):
@@ -116,7 +165,7 @@ class IntakeTests(TestCase):
             self.assertEqual(first, self.apply(action="poll"))
             self.assertEqual("offered", first["state"])
             self.assertEqual(1, issue.call_count)
-            self.assertEqual({"automatic": True}, issue.call_args.kwargs)
+            self.assertEqual({"request_id": self.req["id"]}, issue.call_args.kwargs)
             public = json.dumps(self.apps.snapshot())
             for value in ["digest", "token", "dummy-private-key", "bundle", "operator"]:
                 self.assertNotIn(value, public)
@@ -130,6 +179,121 @@ class IntakeTests(TestCase):
             for action in ("poll", "apply", "ack"):
                 self.assertEqual({"state": "rejected"}, self.apply(action=action))
             issue.assert_not_called()
+
+    def test_failed_delivery_save_can_retry_the_same_approved_application(self):
+        self.prepare_issuer()
+        name = self.decide()
+        path = self.apps.path(self.req["id"])
+
+        def interrupt(target, row):
+            if target == path and row.get("state") == "offered":
+                raise OSError("simulated full disk")
+            config.save(target, row)
+
+        with patch.object(admission, "save", interrupt), self.assertRaises(OSError):
+            self.apply(action="poll")
+        self.assertEqual(config.read(path)["state"], "approved")
+        self.assertFalse((self.root / "devices" / name).exists())
+        self.assertFalse(self.issued)
+        offer = self.apply(action="poll")
+        self.assertEqual(offer["state"], "offered")
+        self.assertEqual(offer, self.apply(action="poll"))
+        self.assertEqual(self.issued, {offer["bundle"]["grant"]["credential_id"]})
+
+    def test_failed_manual_export_does_not_reserve_name_or_ip(self):
+        self.prepare_issuer()
+        with patch.object(authority, "write", side_effect=OSError()), self.assertRaises(OSError):
+            authority.enroll(self.root, self.cli, "office")
+        self.assertFalse(self.issued)
+        self.assertFalse((self.root / "devices/office").exists())
+        export = authority.enroll(self.root, self.cli, "office")
+        self.assertTrue(export.is_file())
+        self.assertEqual(
+            config.read(self.root / "devices/office/identity.json")["ip"], "10.240.61.2"
+        )
+        with self.assertRaises(config.Problem):
+            authority.enroll(self.root, self.cli, "office")
+        self.assertEqual(len(self.issued), 1)
+
+    def test_interrupted_before_publication_retries_only_the_uncommitted_grant(self):
+        self.prepare_issuer()
+        other = authority.enroll(self.root, self.cli, "another")
+        existing = self.issued.copy()
+        name = self.decide()
+        # Simulate process exit after creating the device, just before writing its offer.
+        draft = authority.enroll(self.root, self.cli, name, request_id=self.req["id"])
+        journal = self.root / authority.ISSUE_JOURNAL
+        self.assertNotIn(draft["grant"]["credential_secret"], journal.read_text())
+        self.refuse_cleanup = True
+        with self.assertRaises(Retry):
+            self.apps.reconcile()
+        self.assertTrue(journal.exists())
+        self.assertEqual(len(self.issued), 2)
+        self.refuse_cleanup = False
+        self.apps.reconcile()
+        self.assertFalse(journal.exists())
+        self.assertEqual(self.issued, existing)
+        self.assertTrue(other.is_file())
+        self.assertEqual(self.apply(action="poll")["state"], "offered")
+        self.assertEqual(len(self.issued), 2)
+
+    def test_interrupted_after_publication_keeps_the_delivered_identity(self):
+        self.prepare_issuer()
+        self.decide()
+        path = self.apps.path(self.req["id"])
+
+        def lost_reply(target, row):
+            config.save(target, row)
+            if target == path and row.get("state") == "offered":
+                raise OSError("simulated lost reply after publication")
+
+        with patch.object(admission, "save", lost_reply), self.assertRaises(OSError):
+            self.apply(action="poll")
+        saved = config.read(path)["bundle"]
+        self.assertEqual(self.apply(action="poll")["bundle"], saved)
+        self.assertEqual(self.issued, {saved["grant"]["credential_id"]})
+        self.assertEqual(self.apply(action="ack")["state"], "received")
+        self.assertNotIn("bundle", config.read(path))
+        self.assertFalse((self.root / authority.ISSUE_JOURNAL).exists())
+
+    def test_inconsistent_delivery_never_removes_the_candidate_or_other_keys(self):
+        self.prepare_issuer()
+        name = self.decide()
+        draft = authority.enroll(self.root, self.cli, name, request_id=self.req["id"])
+        path = self.apps.path(self.req["id"])
+        receipt = config.read(path) | {"state": "offered"}
+        staged = self.root / "pki" / f"node-{draft['device']}.key"
+        unrelated = self.root / "pki" / f"node-{uuid.uuid4()}.key"
+        for key in (staged, unrelated):
+            config.write(key, "temporary key")
+        config.save(path, receipt | {"bundle": draft | {"device": str(uuid.uuid4())}})
+        with self.assertRaisesRegex(config.Problem, "不一致"):
+            self.apps.reconcile()
+        self.assertTrue(staged.exists())
+        self.assertTrue(unrelated.exists())
+        config.save(path, receipt | {"bundle": draft})
+        self.apps.reconcile()
+        self.assertFalse(staged.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(self.apply(action="poll")["bundle"], draft)
+        self.assertEqual(self.issued, {draft["grant"]["credential_id"]})
+
+    def test_expired_unclaimed_grant_retries_until_the_core_confirms_removal(self):
+        self.prepare_issuer()
+        name = self.decide()
+        self.apply(action="poll")
+        self.now += config.PENDING_SECONDS
+        self.refuse_cleanup = True
+        self.apps.reconcile()
+        self.assertFalse(config.read(self.root / "devices" / name / "authority.json")["enabled"])
+        self.assertEqual(len(self.issued), 1)
+        self.refuse_cleanup = False
+        self.now += 6
+        self.apps.reconcile()
+        self.assertFalse(self.issued)
+        row = config.read(self.apps.path(self.req["id"]))
+        self.assertEqual(row["state"], "expired")
+        self.assertNotIn("bundle", row)
 
     def test_expiry_and_history_gc(self):
         result = self.apply()

@@ -253,25 +253,23 @@ def check_ports(checks):
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 sock.bind((addr, port))
         except OSError as e:
-            raise Problem(f"端口 {port} 已占用或系统禁止使用，不接管现有服务。") from e
+            protocol = "TCP" if kind == socket.SOCK_STREAM else "UDP"
+            raise Problem(f"{protocol} 端口 {port} 已占用或系统禁止使用，不接管现有服务。") from e
 
 
 def mutex():
-    if WIN:
-        import msvcrt
+    handle = open(HOME / "operation.lock", "a+b")
+    try:
+        if WIN:
+            import msvcrt
 
-        handle = open(HOME / "operation.lock", "a+b")
-        handle.seek(0)
-        try:
+            handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            raise Problem("其他操作正在进行。") from None
-    else:
-        import fcntl
+        else:
+            import fcntl
 
-        handle = open(HOME / "operation.lock", "a+b")
-        try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Problem("其他操作正在进行。") from None
+    except OSError:
+        handle.close()
+        raise Problem("其他操作正在进行，请等其完成后再试。") from None
     return handle

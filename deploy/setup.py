@@ -61,7 +61,7 @@ def sync_commands(role, *, remove=False, required=False):
             print("可用 register-cli 单独重试，无需重装服务。", file=sys.stderr)
 
 
-def requirements():
+def requirements(action):
     if (
         platform.machine().lower() not in ("amd64", "x86_64")
         or sys.maxsize <= 2**32
@@ -70,11 +70,30 @@ def requirements():
         raise Problem("需要 x86_64 和 Python 3.10 或更新版本。")
     if WIN:
         return
-    if not Path("/run/systemd/system").is_dir() or not Path("/dev/net/tun").is_char_device():
-        raise Problem("需要 systemd 和 /dev/net/tun。请先检查云服务器是否允许 TUN。")
-    for name in ("ip", "nft", "openssl", "systemctl"):
+    if not Path("/run/systemd/system").is_dir() or not shutil.which("systemctl"):
+        raise Problem("需要 systemd 和 systemctl。")
+    # Diagnosis and shutdown must remain available after a host loses TUN support.
+    if action in ("status", "stop", "register-cli", "check-update"):
+        return
+    if action == "uninstall":
+        if not shutil.which("nft"):
+            raise Problem("缺少 nft，无法清理本项目的防火墙表。请先恢复 nftables。")
+        return
+    if not Path("/dev/net/tun").is_char_device():
+        raise Problem("需要 /dev/net/tun。请先检查云服务器是否允许 TUN。")
+    for name in ("ip", "nft", "openssl"):
         if not shutil.which(name):
             raise Problem("缺少依赖 " + name + "，请安装 iproute2 nftables openssl。")
+
+
+def core_version_matches(output, tag):
+    # Official builds append a commit and date, e.g. 2.7.2-2d5d1c9e-20261223.
+    parts = output.split()
+    return (
+        len(parts) >= 2
+        and parts[0] == "easytier-core"
+        and parts[1].partition("-")[0].removeprefix("v") == tag.removeprefix("v")
+    )
 
 
 def verified_release(pkg, archive, dest):
@@ -103,7 +122,7 @@ def verified_release(pkg, archive, dest):
         ):
             raise Problem("官方版本缺少所需的管理参数。")
     version = host.check(dest / ("easytier-core" + suffix), "--version")
-    if version.returncode or pkg.tag[1:] not in version.stdout:
+    if version.returncode or not core_version_matches(version.stdout, pkg.tag):
         raise Problem("核心版本号与发布标签不匹配。")
 
 
@@ -163,7 +182,9 @@ def preflight(role, settings, installed, *, recheck=False):
     if WIN and server:
         raise Problem("服务器请使用 Ubuntu x86_64。")
     if not server and settings["grant"]["expiry_unix"] <= time.time():
-        raise Problem("凭据已过期，请重新签发。")
+        if "device" not in settings:
+            raise Problem("通用接入凭据已过期，请向管理员领取最新的 EasyTier-Join.zip。")
+        raise Problem("本机专属凭据已过期，请联系管理员重新签发。")
     net = settings if server else settings["network"]
     if WIN and recheck and host.owned_service():
         import windows_preflight
@@ -197,8 +218,11 @@ def preflight(role, settings, installed, *, recheck=False):
 
 
 def wait_started():
-    limit = time.monotonic() + 100
-    last = 0
+    server = (HOME / "app" / "etctl.py").is_file()
+    stage = "管理网、业务中继和 Web 控制台" if server else "本机服务、管理连接和设备认证"
+    started = time.monotonic()
+    limit = started + 100
+    last = started - 10
     while time.monotonic() < limit:
         if (HOME / "failure.json").exists():
             err = read(HOME / "failure.json")
@@ -207,12 +231,17 @@ def wait_started():
             stamp = read(HOME / "ready.json")
             if stamp["pid"] == host.running_pid() and time.time() - stamp["time"] < 90:
                 return
-        if time.monotonic() > last + 10:
-            print("正在等待本机进程、管理连接和设备认证…", flush=True)
-            last = time.monotonic()
+        now = time.monotonic()
+        if now >= last + 10:
+            print(f"正在等待{stage}就绪… 已等待 {int(now - started)} 秒。", flush=True)
+            last = now
             if not host.running():
                 raise Problem("服务提前停止，请检查 systemd 日志或 Windows 服务事件。")
         time.sleep(0.5)
+    if server:
+        raise Problem(
+            "本机服务启动超时。请检查 TUN、端口、主机资源和 easytier-control.service 日志。"
+        )
     raise Problem("启动或设备认证超时。请查管理 TCP 入口、服务器运行状态、网段和设备凭据。")
 
 
@@ -269,28 +298,37 @@ def keep_baseline(pkg):
     write(path, release.read_archive(baseline, bundled))
 
 
-def install_candidate(pkg, archive, role, settings, existing, signup=None):
-    job, new = new_job()
+def stage_candidate(new, pkg, archive, role, settings, existing, signup):
+    """Build the candidate in private storage before changing any active files."""
     verified_release(pkg, archive, new / "bin")
     write_app(new / "app")
     upgrade.install_runner(REPO, new / "app", role == "server", WIN)
     if role == "server":
         write_portal(new / "app")
     if signup:
-        try:
-            settings = join.acquire(signup["site"], new / "bin", HOME, signup["label"])
-        except BaseException:
-            # Nothing installed or backed up yet. Keep the separate protected pending receipt.
-            if job.resolve() == job and job.parent == HOME.resolve() / "backups":
-                shutil.rmtree(job, ignore_errors=True)
-            raise
+        settings = join.acquire(signup["site"], new / "bin", HOME, signup["label"])
         # The site was preflighted before connection and validate_delivery checked the same
         # networks and ports. Windows can retain the temporary adapter's routes briefly.
         preflight("client", settings, True)
     if not existing:
         initial_data(new / "data", role, settings)
     keep_baseline(pkg)
-    metadata = dict(version=pkg.tag, digest=pkg.digest, role=role, control=upgrade.version(REPO))
+    return dict(version=pkg.tag, digest=pkg.digest, role=role, control=upgrade.version(REPO))
+
+
+def install_candidate(pkg, archive, role, settings, existing, signup=None):
+    job, new = new_job()
+    try:
+        metadata = stage_candidate(new, pkg, archive, role, settings, existing, signup)
+    except BaseException:
+        # Never remove a backup or the separate receipt used to resume an approved join.
+        if new.resolve() == new and job.parent == HOME.resolve() / "backups":
+            shutil.rmtree(new, ignore_errors=True)
+            try:
+                job.rmdir()
+            except OSError:
+                print(f"未能清空暂存目录，请检查 {job}。", file=sys.stderr)
+        raise
     return activate(job, new, metadata, existing)
 
 
@@ -394,6 +432,35 @@ def sync_admin_packages():
         ) from None
 
 
+def business_peers(rows):
+    """Count distinct remote addresses, ignoring stale self rows after a restart."""
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    local = [row for row in rows if row.get("cost") == "Local"]
+    if len(local) != 1:
+        return None
+    ip = authority.peer_ipv4(local[0])
+    addresses = {authority.peer_ipv4(row) for row in rows}
+    return ip, addresses - {ip, None}
+
+
+def show_business_status(state):
+    """Report this client's assignment separately from relay or other peer rows."""
+    try:
+        rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
+    except (OSError, Retry, sp.TimeoutExpired):
+        rows = None
+    summary = business_peers(rows)
+    if summary and summary[0]:
+        ip, peers = summary
+        print(f"本机业务 IP {ip}，其他有业务 IP 的设备 {len(peers)} 台。")
+        return
+    print("本机暂未分配业务 IP。" if summary else "尚未取得业务节点列表。")
+    print("请等待配置同步，或在服务器用 sudo etctl devices 核对授权。")
+    if state["admin"]:
+        print(f"管理员也需单独授权业务访问。在服务器执行 sudo etctl approve {state['name']}。")
+
+
 def show_status():
     data = HOME / "data"
     state = read(data / "settings.json")
@@ -452,17 +519,23 @@ def show_status():
             print(f"同一浏览器登录后打开设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/")
             if WIN:
                 print("尚未启用网页时，也可用浏览器所在账号运行 .\\install.cmd certificate。")
-        try:
-            rows = tool(HOME / "bin", LOOPBACK["BIZ"], "peer")
-            print("业务实例已启动，CLI 节点数 " + str(len(rows)))
-        except (OSError, Retry, sp.TimeoutExpired):
-            print(
-                "尚未取得业务节点列表。请在服务器用 sudo bash install.sh devices 核对授权和同步状态。"
+        show_business_status(state)
+
+
+def check_local_version():
+    """A local package can replace both the running app and a separately repaired CLI."""
+    current = read(HOME / "version.json").get("control")
+    runner = HOME / "app" / upgrade.RUNNER
+    versions = [upgrade.tag(current)] if current is not None else []
+    if (runner / "VERSION").is_file():
+        versions.append(upgrade.version(runner))
+    candidate = upgrade.version(REPO)
+    for installed in versions:
+        if release.version(candidate) < release.version(installed):
+            raise Problem(
+                f"安装包 {candidate} 低于本机控制程序或维护工具 {installed}，已保留原服务。"
+                "请换用新版安装包。如需回退，请在 etctl 菜单选择 7。"
             )
-            if state["admin"]:
-                print(
-                    f"管理员如需业务访问，请在服务器执行 sudo bash install.sh approve {state['name']}。"
-                )
 
 
 def check_upgrade(state):
@@ -476,6 +549,7 @@ def apply_release(state):
     """Install exactly the release pair the operator approved. No re-resolution or fallback."""
     system = "windows" if WIN else "linux"
     pkg = upgrade.approved(HOME, REPO, system)
+    check_local_version()
     check_upgrade(state)
     release.CACHE = HOME / "downloads"
     if pkg.tag == release.BASE:
@@ -531,11 +605,42 @@ def rollback(state):
     finish_install(state["role"])
 
 
+def archive_join_package(backup):
+    """Retire the site's public-facing copy without claiming unrelated cache entries."""
+    archive = HOME / "downloads" / "EasyTier-Join.zip"
+    checksum = archive.with_suffix(".zip.sha256")
+    if not archive.exists() and not archive.is_symlink():
+        return
+    try:
+        profile = read(backup / "data" / "bootstrap.json")
+        if (
+            not archive.is_file()
+            or archive.resolve() != archive
+            or not isinstance(profile, dict)
+            or upgrade.digest(archive) != profile.get("sha256")
+        ):
+            raise Problem("无法确认安装包归属。")
+        target = backup / "downloads"
+        target.mkdir(mode=0o700)
+        guarded_move(archive, target / archive.name)
+        expected = f"{profile['sha256']}  {archive.name}\n".encode()
+        if (
+            checksum.is_file()
+            and checksum.resolve() == checksum
+            and checksum.stat().st_size == len(expected)
+            and checksum.read_bytes() == expected
+        ):
+            guarded_move(checksum, target / checksum.name)
+    except (OSError, ValueError, Problem):
+        print(f"请手动核对 {archive} 及其校验文件，未归档的文件仍在原处。", file=sys.stderr)
+
+
 def manage(args):
     data = HOME / "data"
     action = args.action
     state = read(data / "settings.json")
     if action == "register-cli":
+        check_local_version()
         upgrade.install_runner(REPO, HOME / "app", state["role"] == "server", WIN)
         existing_meta = read(HOME / "version.json")
         if existing_meta.get("version") != release.BASE:
@@ -569,6 +674,7 @@ def manage(args):
         rollback(state)
         return
     if action == "update":
+        check_local_version()
         check_upgrade(state)
         install(state["role"], None, args.offline, True)
         return
@@ -578,15 +684,29 @@ def manage(args):
             and input(f"停用并卸载 {SERVICE}，保留本项目备份，输入 DELETE 继续 ") != "DELETE"
         ):
             raise Problem("已取消。")
-        host.unregister()
-        sync_commands(state["role"], remove=True)
-        if not WIN:
-            firewall.apply(HOME, remove=True)
         dest = HOME / "backups" / ("uninstalled-" + uuid.uuid4().hex)
         dest.mkdir(mode=0o700, parents=True)
+        host.unregister()
+        sync_commands(state["role"], remove=True)
+        cleanup_failed = False
+        if not WIN:
+            try:
+                firewall.apply(HOME, remove=True)
+            except (OSError, sp.SubprocessError, ValueError, Problem):
+                # The service is already unregistered. Finish the private backup even
+                # if the host firewall has changed or its table can no longer be verified.
+                cleanup_failed = True
         for n in ("app", "bin", "version.json", "data"):
             guarded_move(HOME / n, dest / n)
+        if state["role"] == "server":
+            archive_join_package(dest)
+        else:
+            print("设备退役时，请在服务器撤销业务授权和管理凭据。")
         print("已卸载并保留含密钥的受保护备份 " + str(dest))
+        if cleanup_failed:
+            raise Problem(
+                "服务已卸载，备份已保存。请检查本机 nftables 表 inet et_control_v1，未能确认清理结果。"
+            )
         return
     if state["role"] != "server" or WIN:
         raise Problem("请在 Ubuntu 服务器上管理设备。")
@@ -615,7 +735,14 @@ def check_server_profile(source, conf, original):
         k for k in (keys | {"PUBLIC_HOST"}) - {"OFFLINE"} if conf[k] != original.get(k)
     )
     if changed:
-        raise Problem("与本机站点不一致的配置项 " + ", ".join(changed) + "。已保留原配置并停止。")
+        detail = ""
+        if {"BUSINESS_CIDR", "MGMT_CIDR"}.intersection(changed):
+            detail = (
+                "已有站点不能通过重跑安装切换网段。仅升级程序请执行 sudo bash install.sh update。"
+            )
+        raise Problem(
+            "与本机站点不一致的配置项 " + ", ".join(changed) + "。已保留原配置并停止。" + detail
+        )
 
 
 def deploy_existing(args, state, source, conf):
@@ -639,7 +766,7 @@ def deploy_existing(args, state, source, conf):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="EasyTier Control 平行部署")
+    ap = argparse.ArgumentParser(description="EasyTier Control 双网部署", allow_abbrev=False)
     ap.add_argument(
         "action",
         choices=(
@@ -681,6 +808,12 @@ def main():
     os.umask(0o077)
     if args.check and args.action not in ("server", "client"):
         raise Problem("预检仅支持 server/client。")
+    if args.config and args.action not in ("server", "client"):
+        raise Problem("--config 只用于首次安装或部署预检。update 沿用已安装的站点配置。")
+    if args.yes and args.action != "uninstall":
+        raise Problem("--yes 仅用于卸载。")
+    if args.ip is not None and args.action != "approve":
+        raise Problem("--ip 仅用于 approve 指定业务网地址。")
     if args.admin and args.action != "issue":
         raise Problem("仅可在服务器上以 issue --admin 签发管理员专属文件。")
     if args.label is not None and args.action != "client":
@@ -729,7 +862,7 @@ def main():
             preflight(args.action, conf, False, recheck=True)
             print("仅检查模板、端口和网段。未执行部署，未验证异地连通性。")
             return
-    requirements()
+    requirements(args.action)
     if WIN:
         import ctypes
 

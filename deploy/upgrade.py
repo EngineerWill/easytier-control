@@ -8,9 +8,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
 
@@ -26,6 +26,7 @@ ENTRY = "deploy/setup.py"
 RUNNER = "maintenance"
 MAX_FILES = 512
 MAX_UNPACKED = 512 * 1024 * 1024
+DOWNLOAD_ERRORS = (OSError, HTTPException, ValueError, KeyError, zipfile.BadZipFile, RuntimeError)
 RUN_FILES = (
     "VERSION",
     "release.py",
@@ -46,6 +47,20 @@ WIN_FILES = (
     "deploy/windows_preflight.py",
 )
 LINUX_FILES = ("deploy/linux_commands.py", "deploy/linux_etctl.sh")
+SERVER_FILES = (
+    "tools/package.py",
+    "tools/server-install.sh",
+    "deploy/desk.py",
+    "deploy/admission.py",
+    "deploy/admin_packages.py",
+    "deploy/local_admin.py",
+    "deploy/inventory.py",
+    "deploy/etctl.py",
+    "deploy/terminal.py",
+    "deploy/desk/index.html",
+    "deploy/desk/style.css",
+    "deploy/desk/desk.js",
+)
 
 
 @dataclass(frozen=True)
@@ -60,10 +75,10 @@ class Control:
 
 
 def tag(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", value
-    ):
-        raise Problem("无效的正式版本号。")
+    try:
+        release.version(value)
+    except ValueError:
+        raise Problem("无效的正式版本号。") from None
     return value
 
 
@@ -160,16 +175,11 @@ def parse_control(meta):
     if len(items) != 1:
         raise Problem("正式版缺少唯一的通用安装包。")
     item = items[0]
-    value, size = item.get("digest"), item.get("size")
-    if (
-        not isinstance(value, str)
-        or not re.fullmatch("sha256:[a-f0-9]{64}", value)
-        or type(size) is not int
-        or not 0 < size <= release.LIMIT
-        or item.get("state") != "uploaded"
-    ):
-        raise Problem("正式版文件不完整或缺少 SHA-256。")
-    control = Control(name, value[7:], size)
+    try:
+        digest, size = release.asset_info(item)
+    except ValueError:
+        raise Problem("正式版文件不完整或缺少 SHA-256。") from None
+    control = Control(name, digest, size)
     if item.get("browser_download_url") != control.url:
         raise Problem("正式版下载地址与项目仓库不匹配。")
     return control
@@ -190,8 +200,14 @@ def _metadata(label, fetch):
     except HTTPError as exc:
         if exc.code in (403, 429):
             raise Problem(f"{label} 查询受限，请稍后再试。未更改本机。") from None
+        if exc.code == 404:
+            raise Problem(
+                f"{label} 正式版不可见（GitHub HTTP 404）。仓库可能是私有的，或尚未发布正式版。"
+                "未更改本机。请核验新版安装包，在解压后的 EasyTier-Server 目录运行 "
+                r"sudo bash install.sh update（Ubuntu）或 .\app\install.cmd update（Windows）。"
+            ) from None
         raise Problem(f"{label} 查询失败，GitHub HTTP {exc.code}。未更改本机。") from None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
         raise Problem(
             f"无法读取或验证 {label} 正式版，请检查网络和发布信息。未更改本机。"
         ) from None
@@ -254,18 +270,7 @@ def validate_zip(bundle, expected):
                 )
             ):
                 raise Problem("程序包包含重复、异常或越界路径。")
-            if name.startswith(CONTROL) and path.suffix.lower() in {
-                ".conf",
-                ".json",
-                ".key",
-                ".pem",
-                ".crt",
-                ".p12",
-                ".pfx",
-                ".db",
-                ".env",
-                ".toml",
-            }:
+            if name.startswith(CONTROL) and _site_file(path):
                 raise Problem("通用程序包混入站点配置或凭据。")
             seen.add(name.casefold())
         required = {
@@ -274,14 +279,15 @@ def validate_zip(bundle, expected):
                 *RUN_FILES,
                 *WIN_FILES,
                 *LINUX_FILES,
-                "tools/package.py",
-                "deploy/admin_packages.py",
-                "deploy/etctl.py",
-                "deploy/admission.py",
+                *SERVER_FILES,
+                "install.cmd",
+                "install.ps1",
+                "install.sh",
             )
         }
-        if not required.issubset(z.namelist()) or "EasyTier-Server/install.sh" not in z.namelist():
-            raise Problem("通用程序包缺少安装或维护文件。")
+        required.update(("EasyTier-Server/install.sh", "EasyTier-Server/server.conf"))
+        if not required.issubset(item.filename for item in entries if item.file_size):
+            raise Problem("通用程序包缺少安装或维护文件，或文件为空。")
         if z.read(CONTROL + "VERSION").decode("ascii").strip() != expected.tag:
             raise Problem("安装包版本与 GitHub 标签不一致。")
         config = z.read("EasyTier-Server/server.conf").decode("utf-8-sig")
@@ -295,16 +301,22 @@ def validate_zip(bundle, expected):
             raise Problem("程序包损坏。")
 
 
+def _site_file(path):
+    """Reject site exports and runtime files, including nested client ZIPs."""
+    name = path.name.casefold()
+    return (
+        name in {"admin-login.txt", "password.txt"}
+        or name.startswith((".env", "easytier-join.", "easytier-admin-"))
+        or ".db-" in name
+        or name.endswith(
+            (".conf", ".json", ".key", ".pem", ".crt", ".p12", ".pfx", ".db", ".env", ".toml")
+        )
+    )
+
+
 def download_control(package, folder):
-    start = time.monotonic()
     path = folder / ASSET
-    count = 0
-    with release.request(package.url) as response, path.open("xb") as dest:
-        while part := response.read(1024 * 1024):
-            count += len(part)
-            if count > package.size or time.monotonic() - start > 180:
-                raise Problem("下载超时或超过发布大小。")
-            dest.write(part)
+    release.download_file(package.url, package.size, path)
     validate_zip(path, package)
     with zipfile.ZipFile(path) as z:
         for entry in z.infolist():
@@ -367,7 +379,7 @@ def run(home, system, check_only=False, *, prompt=input):
         folder = Path(tmp)
         try:
             package = download_control(control, folder)
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError) as exc:
+        except DOWNLOAD_ERRORS as exc:
             raise Problem(f"未能下载或验证通用包（{type(exc).__name__}），保留原服务。") from None
         save(
             folder / "approved.json",

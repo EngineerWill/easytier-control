@@ -659,7 +659,7 @@ def rotate_management(s, device, other):
     else:
         raise AssertionError("unexpected renewal authorization")
     agent = Agent(device.dir / "mgmt-lease.json", send, activate, old)
-    for attempt in range(5):
+    for _ in range(5):
         state = agent.tick()
         if state != "retry":
             break

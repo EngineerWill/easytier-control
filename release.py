@@ -71,7 +71,10 @@ def baseline(system):
 
 
 def version(tag):
-    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+    # A version must have a single spelling, including the pinned baseline tag.
+    if not isinstance(tag, str) or not re.fullmatch(
+        r"v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", tag
+    ):
         raise ValueError("invalid stable version")
     return tuple(map(int, tag[1:].split(".")))
 
@@ -102,6 +105,20 @@ def request(url):
     return build_opener(GithubRedirects()).open(req, timeout=20)
 
 
+def asset_info(item):
+    """Use the same GitHub upload and digest requirements for both components."""
+    digest, size = item.get("digest"), item.get("size")
+    if (
+        item.get("state") != "uploaded"
+        or not isinstance(digest, str)
+        or not re.fullmatch("sha256:[a-f0-9]{64}", digest)
+        or type(size) is not int
+        or not 0 < size <= LIMIT
+    ):
+        raise ValueError("missing or invalid release metadata")
+    return digest[7:], size
+
+
 def parse_release(system, meta):
     if meta["draft"] is not False or meta["prerelease"] is not False:
         raise ValueError("unpublished release")
@@ -113,10 +130,8 @@ def parse_release(system, meta):
     if len(matches) != 1:
         raise ValueError("expected exactly one official archive")
     item = matches[0]
-    digest = item.get("digest") or ""
-    if not re.fullmatch("sha256:[a-f0-9]{64}", digest) or not 0 < item["size"] <= LIMIT:
-        raise ValueError("missing or invalid release metadata")
-    pkg = Package(system, tag, digest[7:], item["size"])
+    digest, size = asset_info(item)
+    pkg = Package(system, tag, digest, size)
     if item.get("browser_download_url") != pkg.url:
         raise ValueError("unexpected download URL")
     if tag == BASE and pkg.digest != DIGEST[system]:
@@ -159,6 +174,24 @@ def check_archive(pkg, path):
     read_archive(pkg, path)
 
 
+def download_file(url, size, path):
+    """Bound both component downloads and report progress on slower connections."""
+    started = last_report = time.monotonic()
+    total = 0
+    with request(url) as response, path.open("xb") as out:
+        while data := response.read1(1024 * 1024):
+            total += len(data)
+            now = time.monotonic()
+            if total > size or now - started > 180:
+                raise ValueError("download exceeds release bounds")
+            out.write(data)
+            if now - last_report >= 5:
+                print(f"已下载 {total / 1048576:.1f} / {size / 1048576:.1f} MiB", flush=True)
+                last_report = now
+    if total != size:
+        raise ValueError("incomplete release download")
+
+
 def download(pkg):
     folder = CACHE / pkg.digest
     folder.mkdir(parents=True, exist_ok=True)
@@ -169,16 +202,9 @@ def download(pkg):
             return target
         except (ValueError, OSError):
             pass
-    started = time.monotonic()
     with tempfile.TemporaryDirectory(dir=folder, prefix="download-") as scratch:
         part = Path(scratch) / pkg.name
-        with request(pkg.url) as response, part.open("xb") as out:
-            total = 0
-            while data := response.read(1024 * 1024):
-                total += len(data)
-                if total > pkg.size or time.monotonic() - started > 180:
-                    raise ValueError("download exceeds release bounds")
-                out.write(data)
+        download_file(pkg.url, pkg.size, part)
         check_archive(pkg, part)
         os.replace(part, target)
     return target

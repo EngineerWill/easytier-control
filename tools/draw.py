@@ -88,7 +88,7 @@ class Diagram:
 
     def save(self, stem):
         (OUT / (stem + ".svg")).write_text(
-            "\n".join(self.top + ["</g></svg>", ""]), encoding="utf-8"
+            "\n".join(self.top + ["</g></svg>", ""]), encoding="utf-8", newline="\n"
         )
 
 
@@ -103,7 +103,13 @@ d.line("M301 194 H417", True)
 d.line("M702 194 H817", True)
 d.text(359, 176, "加密", 18, BLUE)
 d.text(760, 176, "管理内网", 18, BLUE)
-d.text(560, 289, "管理网内  ·  申请 19444  ·  续期 19443  ·  指定管理员登录 12443、审批 12445", 20, MUTED)
+d.text(
+    560,
+    289,
+    "管理网内  ·  申请 19444  ·  续期 19443  ·  指定管理员登录 12443、审批 12445",
+    20,
+    MUTED,
+)
 d.top.append('<path d="M36 316H1084" stroke="#d8e2ed" stroke-width="2" stroke-dasharray="6 6"/>')
 d.text(560, 358, "业务网  ·  10.240.62.0/24", 21, GREEN, 700)
 d.box(36, 388, 260, "设备 A", "独立业务实例", GREEN)
@@ -116,7 +122,9 @@ d.text(760, 421, "备用", 18, MUTED)
 d.line("M166 492 V510 H953 V492", True, True)
 d.save("topology")
 
-d = Diagram(2, "普通设备申请与审批", "共用安装包，逐台核准。管理网页和申请服务都只在管理网内开放", 447)
+d = Diagram(
+    2, "普通设备申请与审批", "共用安装包，逐台核准。管理网页和申请服务都只在管理网内开放", 447
+)
 d.box(36, 117, 252, "运行通用包", "共用受限接入凭据", BLUE)
 d.box(374, 117, 255, "临时连接管理网", "提交申请并显示核对码", BLUE)
 d.decision(862, 167, "核对设备后", "批准入网？", 286, 138)

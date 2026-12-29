@@ -9,7 +9,9 @@ case "${1-}" in
     ''|--offline|--check) set -- deploy "$@" ;;
 esac
 case "$1" in
-    menu) exec /bin/bash "$loader" menu --config "$root/server.conf" ;;
+    menu)
+        [[ $# == 1 ]] || { echo 'menu 不接受其他选项。预检请用 bash install.sh --check。' >&2; exit 2; }
+        exec /bin/bash "$loader" menu --config "$root/server.conf" ;;
     deploy|server)
         action=$1
         shift

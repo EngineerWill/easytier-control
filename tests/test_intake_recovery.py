@@ -191,3 +191,17 @@ class IntakeRecoveryTests(TestCase):
             self.app.download()
         self.start()
         self.check_repaired()
+
+    def test_browser_and_terminal_reject_the_same_damaged_archive(self):
+        package = self.app.archive
+        original = package.read_bytes()
+        package.write_bytes(b"damaged")
+        with self.assertRaisesRegex(config.Problem, "校验失败"):
+            with self.app.download():
+                self.fail("browser must not serve a damaged installer")
+        with self.assertRaisesRegex(config.Problem, "校验失败"):
+            self.app.verified_package()
+        self.app.init_package()
+        with self.app.download() as stream:
+            self.assertEqual(stream.read(), original)
+        self.assertEqual(config.read(self.app.shared)["grant_id"], self.initial)

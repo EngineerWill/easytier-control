@@ -80,8 +80,13 @@ class LinuxCommandTests(unittest.TestCase):
         runner = self.home / "app/maintenance/deploy/setup.py"
         config.write(runner, "import sys\nprint('MAINT', *sys.argv[1:])\n")
         ctl = self.directory / "etctl"
+        help_text = subprocess.check_output([ctl, "--help"], text=True)
+        self.assertIn("sudo etctl start", help_text)
+        self.assertIn("sudo etctl stop", help_text)
         for command, action in (
             ("status", "status"),
+            ("start", "start"),
+            ("stop", "stop"),
             ("restart", "restart"),
             ("check-update", "check-update"),
             ("update", "online-update"),
@@ -90,7 +95,7 @@ class LinuxCommandTests(unittest.TestCase):
         ):
             result = subprocess.run([ctl, command], check=True, capture_output=True, text=True)
             self.assertEqual(result.stdout.strip(), "MAINT " + action)
-        for command in ("update", "rollback", "uninstall"):
+        for command in ("start", "stop", "restart", "update", "rollback", "uninstall"):
             self.assertEqual(
                 subprocess.run([ctl, command, "--yes"], capture_output=True).returncode, 2
             )
@@ -106,7 +111,33 @@ class LinuxCommandTests(unittest.TestCase):
                 )
                 self.assertIn("MAINT status", result.stdout)
                 self.assertNotIn("MAINT restart", result.stdout)
+                self.assertIn("已取消重启", result.stdout)
                 self.assertIn("MAINT " + action, result.stdout)
+
+    def test_server_operations_use_protected_runner_and_preserve_arguments(self):
+        runner = self.home / "app/maintenance/deploy/setup.py"
+        config.write(runner, "import sys\nprint(*sys.argv[1:], sep='\\n')\n")
+        ctl = self.directory / "etctl"
+        operations = (
+            ["issue", "desk", "--admin"],
+            ["approve", "desk", "--ip", "10.240.62.9"],
+            ["withdraw", "desk"],
+            ["revoke", "desk"],
+            ["sync-admin"],
+        )
+        for role in ("client", "server"):
+            self.sync(role)
+            help_text = subprocess.check_output([ctl, "--help"], text=True)
+            for args in operations:
+                with self.subTest(role=role, operation=args[0]):
+                    result = subprocess.run([ctl, *args], capture_output=True, text=True)
+                    self.assertEqual("sudo etctl " + args[0] in help_text, role == "server")
+                    if role == "server":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), args)
+                    else:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
 
     def test_client_and_old_server(self):
         self.sync("client")
@@ -128,6 +159,19 @@ class LinuxCommandTests(unittest.TestCase):
         self.assertIn("etctl", " ".join(self.sync()))
         self.assertTrue(ctl.exists())
         self.assertEqual(subprocess.run([ctl, "tui"], capture_output=True).returncode, 2)
+
+    def test_missing_cli_keeps_installed_maintenance_available(self):
+        self.sync("client")
+        runner = self.home / "app/maintenance/deploy/setup.py"
+        config.write(runner, "import sys\nprint('MAINT', *sys.argv[1:])\n")
+        self.cli.unlink()
+        ctl = self.directory / "etctl"
+        for query in ("peer", "mgmt"):
+            result = subprocess.run([ctl, query], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 126)
+            self.assertIn("sudo etctl status", result.stderr)
+            self.assertFalse(result.stdout)
+        self.assertEqual(subprocess.check_output([ctl, "status"], text=True), "MAINT status\n")
 
     def test_migrate_legacy_root_only_commands_and_links(self):
         self.directory.mkdir(mode=0o755)
@@ -168,8 +212,9 @@ class LinuxCommandTests(unittest.TestCase):
     def test_interactive_menu_both_roles_and_server_handoff(self):
         for role in ("client", "server"):
             self.sync(role)
+            command = shlex.quote(str(self.directory / "etctl"))
             process = subprocess.run(
-                ["script", "-qec", shlex.quote(str(self.directory / "etctl")), "/dev/null"],
+                ["script", "-qec", command + (" menu" if role == "client" else ""), "/dev/null"],
                 input="invalid\n1\n2\n3\n0\n",
                 capture_output=True,
                 text=True,
@@ -180,8 +225,27 @@ class LinuxCommandTests(unittest.TestCase):
             self.assertIn("请输入菜单中的数字", out)
             self.assertIn("127.0.0.1:16789\npeer", out)
             self.assertIn("127.0.0.1:16788\npeer", out)
+            self.assertEqual(out.count("p2p 为直连"), 2)
+            self.assertEqual(out.count("业务中继通常没有 IPv4"), 1)
             self.assertEqual("3  服务器管理台" in out, role == "server")
-            self.assertEqual("tui" in out, role == "server")
+            self.assertEqual(any(s.endswith("tui") for s in out.splitlines()), role == "server")
+            self.assertEqual("3  入网帮助" in out, role == "client")
+            self.assertEqual("sudo etctl tui" in out, role == "client")
+
+    @unittest.skipUnless(shutil.which("script"), "requires a pseudo-terminal")
+    def test_query_timeout_returns_to_menu(self):
+        self.sync("client")
+        config.write(self.cli, "#!/bin/sh\nexec /usr/bin/sleep 30\n", 0o700)
+        process = subprocess.run(
+            ["script", "-qec", shlex.quote(str(self.directory / "etctl")), "/dev/null"],
+            input="1\n3\n0\n",
+            capture_output=True,
+            text=True,
+            timeout=12,
+            check=True,
+        )
+        self.assertIn("超时", process.stdout)
+        self.assertIn("sudo etctl tui", process.stdout)
 
     @unittest.skipUnless(
         Path("/usr/share/bash-completion/completions/sudo").is_file(), "requires bash-completion"

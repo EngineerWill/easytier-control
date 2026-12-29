@@ -95,11 +95,38 @@ class TerminalTests(TestCase):
         self.screen.load()
         self.assertFalse(self.screen.rows)
         self.assertFalse(self.screen.data)
+        self.assertEqual(self.screen.load_error, "停止")
+        self.app.queue.side_effect = None
+        self.screen.load()
+        self.assertEqual(self.screen.load_error, "")
+
+    def test_empty_filter_wrong_confirmation_and_invalid_role_are_explained(self):
+        self.keys(*"/absent\naq")
+        self.assertIn("没有可操作", self.screen.message)
+        self.keys(*"3wother\nq")
+        self.assertIn("标识不匹配", self.screen.message)
+        self.keys(*"3nnewdevice\nother\nq")
+        self.assertIn("角色须输入", self.screen.message)
+        self.app.device.assert_not_called()
+        self.app.decide.assert_not_called()
+
+    def test_history_is_not_current_access_and_expired_package_has_recovery_hint(self):
+        self.rows[1]["state"] = "active"
+        self.app.queue.return_value["now"] = 900
+        self.keys(*"24q")
+        lines = "\n".join(call.args[2] for call in self.win.addstr.call_args_list)
+        self.assertIn("已完成入网", lines)
+        self.assertIn("当前权限和 IP 见 3", lines)
+        self.assertIn("通用包已过期", lines)
+        self.app.rotate.assert_not_called()
 
     def test_manual_device_commands_require_explicit_confirmation(self):
         self.keys(*"3awrong\n\x1bwother\nx\x1ba10.240.62.5\nadmin-pc\nq")
         self.app.device.assert_called_once_with("approve", "admin-pc", ip="10.240.62.5")
         self.app.decide.assert_not_called()
+        lines = "\n".join(call.args[2] for call in self.win.addstr.call_args_list)
+        self.assertIn("admin-pc   业务网 10.240.62.0/24", lines)
+        self.assertIn("凭据吊销后无法恢复", lines)
 
     def test_repair_is_separate_from_rotation(self):
         self.app.packages.return_value = ({}, [Path("EasyTier-Admin-one.zip")])

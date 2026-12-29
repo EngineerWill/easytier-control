@@ -19,6 +19,8 @@ usage() {
     echo 'sudo etctl biz route        业务网路由'
     echo 'sudo etctl mgmt route       管理网路由'
     echo 'sudo etctl status           查看本机服务和版本'
+    echo 'sudo etctl start            启动本机服务'
+    echo 'sudo etctl stop             停止本机服务（会断开双网连接）'
     echo 'sudo etctl restart          重启本机服务'
     echo 'sudo etctl check-update     只查询两个仓库的正式版'
     echo 'sudo etctl update           检查更新，确认后升级'
@@ -26,7 +28,26 @@ usage() {
     echo 'sudo etctl uninstall        卸载本机服务并保留备份'
     if [ -n "$admin" ] && [ -x "$admin" ]; then
         echo 'sudo etctl tui              进入服务器管理台'
+        echo 'sudo etctl issue 名称 [--admin]  签发专属身份，加 --admin 生成管理员包'
+        echo 'sudo etctl approve 标识 [--ip 地址]  授权已登记设备加入业务网'
+        echo 'sudo etctl withdraw 标识    撤销业务访问，保留管理连接'
+        echo 'sudo etctl revoke 标识      吊销管理凭据，请先撤销业务访问'
+        echo 'sudo etctl sync-admin       同步已在控制台修改的 admin 密码'
         "$admin" --help
+    fi
+}
+
+join_help() {
+    echo '管理网负责接收配置，业务网用于设备互访。请先按 2 检查管理连接。'
+    echo '使用通用包时，把 8 位核对码交给管理员。获批后会自动加入业务网。'
+    echo '使用专属包时，管理员设备也需单独授权业务网。'
+    echo '服务器上运行 sudo etctl tui，按 1 审批申请，或按 3 选择专属设备并按 A 授权。'
+}
+
+check_cli() {
+    if [ ! -x "$cli" ]; then
+        echo '缺少节点查询工具。请用 sudo etctl status 检查本机安装，必要时从安装包更新。' >&2
+        return 126
     fi
 }
 
@@ -36,21 +57,32 @@ maintain() {
         return 2
     fi
     # Use the protected, installed runner even when the original ZIP is gone.
-    PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -B -u -X utf8 "$runner" "$1"
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -B -u -X utf8 "$runner" "$@"
 }
 
 # Use the native CLI directly, never another executable found on PATH.
 if [ "$#" -gt 0 ]; then
     case "$1" in
-        status|restart|check-update|update|rollback|uninstall)
+        menu)
+            if [ "$#" -ne 1 ]; then echo '请直接运行 sudo etctl。' >&2; exit 2; fi ;;
+        status|start|stop|restart|check-update|update|rollback|uninstall)
             if [ "$#" -ne 1 ]; then echo '维护命令不接受额外参数。' >&2; exit 2; fi
             if [ "$1" = update ]; then maintain online-update; else maintain "$1"; fi
             exit $? ;;
+        issue|approve|withdraw|revoke|sync-admin)
+            if [ -z "$admin" ] || [ ! -x "$admin" ]; then
+                echo '该操作只能在 Ubuntu 控制服务器上执行。' >&2
+                exit 2
+            fi
+            maintain "$@"
+            exit $? ;;
         peer|route)
+            check_cli || exit $?
             action=$1
             shift
             exec "$cli" -p "$biz" "$@" "$action" ;;
         biz|mgmt)
+            check_cli || exit $?
             rpc=$biz
             if [ "$1" = mgmt ]; then rpc=$mgmt; fi
             shift
@@ -72,6 +104,8 @@ while :; do
     echo '  2  管理网节点'
     if [ -n "$admin" ] && [ -x "$admin" ]; then
         echo '  3  服务器管理台（审批、设备、安装包）'
+    else
+        echo '  3  入网帮助'
     fi
     echo '  4  查看运行状态'
     echo '  5  重启本机服务'
@@ -88,14 +122,17 @@ while :; do
             if [ -n "$admin" ] && [ -x "$admin" ]; then
                 "$admin" tui
             else
-                echo '本机没有服务器管理台。'
+                join_help
+                if [ -n "$admin" ]; then
+                    echo '本机缺少管理台，请先更新服务器程序。'
+                fi
             fi
             continue ;;
         4) maintain status; continue ;;
         5)
             printf '重启会短暂断开连接，输入 RESTART 确认 › '
             IFS= read -r reply || break
-            if [ "$reply" = RESTART ]; then maintain restart; fi
+            if [ "$reply" = RESTART ]; then maintain restart; else echo '已取消重启。'; fi
             continue ;;
         6) maintain online-update; exit $? ;;
         7) maintain rollback; exit $? ;;
@@ -103,6 +140,14 @@ while :; do
         0|q|Q) break ;;
         *) echo '请输入菜单中的数字。'; continue ;;
     esac
-    "$cli" -p "$rpc" peer || echo '节点查询失败，请检查本机服务和入网状态。' >&2
+    check_cli || continue
+    if /usr/bin/timeout -k 1 6 "$cli" -p "$rpc" peer; then
+        echo 'Local 为本机，p2p 为直连，relay 为经中继转发。'
+        if [ "$choice" = 1 ]; then
+            echo '业务中继通常没有 IPv4。地址为空的行不能作为业务 IP 使用。'
+        fi
+    else
+        echo '节点查询失败或超时。请按 4 查看服务状态，并核对设备授权。' >&2
+    fi
 done
 exit 0

@@ -21,25 +21,27 @@ PYZIP = "vendor/python/python-3.14.11-embed-amd64.zip"
 PYHASH = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
 PREFIX = "easytier-control/"
 SERVER_NAME = "EasyTier-Server.zip"
-START = """# 填好后，在同一目录运行 sudo bash install.sh
+START = f"""# 填好后，在同一目录运行 sudo bash install.sh
 # 必填：服务器公网 IPv4 或域名，不带协议、端口或空格。
 PUBLIC_HOST=
 # 可选：首次部署的管理员设备名。每台设备会得到独立 ZIP。
-# ADMIN_DEVICES=admin-pc
+# ADMIN_DEVICES={config.SERVER_DEFAULTS["ADMIN_DEVICES"]}
+# 仅在首次部署前自定义网段。两张网须互不重叠，并避开本机、局域网和旧网路由。
+# MGMT_CIDR={config.SERVER_DEFAULTS["MGMT_CIDR"]}
+# BUSINESS_CIDR={config.SERVER_DEFAULTS["BUSINESS_CIDR"]}
+# 已有站点用 sudo bash install.sh update 更新程序，保留原网段和设备身份。
 # 只使用随包版本时去掉下一行的注释。
 # OFFLINE=true
-# 更多选项见 app/server.conf.example。已有站点保留当前配置和身份。
+# 更多选项见 app/server.conf.example。
 """
 H11 = "vendor/h11/h11-0.16.0-py3-none-any.whl"
 CLIENT_FILES = [
     "vendor/easytier/windows/official.ps1",
     "vendor/easytier/windows/standalone.py",
     "vendor/easytier/windows/README.md",
-    "deploy/windows_commands.py",
-    "deploy/windows_etctl.ps1",
+    *upgrade.WIN_FILES,
     "skills/easytier-status/SKILL.md",
     "skills/easytier-status/scripts/check.cmd",
-    "deploy/windows_preflight.py",
     "install.cmd",
     "install.ps1",
     PYZIP,
@@ -48,35 +50,63 @@ CLIENT_FILES = [
     "lab/wincheck.py",
 ]
 COMMON = [
-    "VERSION",
-    "deploy/upgrade.py",
-    "release.py",
-    "deploy/join.py",
+    *upgrade.RUN_FILES,
     "client.conf.example",
     "docs/deploy.md",
-    "lab/renewal.py",
     "vendor/easytier/LICENSE",
     "vendor/easytier/README.md",
-    "vendor/easytier/v2.7.2/SHA256SUMS",
-    "deploy/agent.py",
-    "deploy/authority.py",
-    "deploy/config.py",
-    "deploy/firewall.py",
-    "deploy/platform_ops.py",
-    "deploy/setup.py",
-    "deploy/winservice.py",
+    f"vendor/easytier/{release.BASE}/SHA256SUMS",
 ]
+EXAMPLES = {
+    "server.conf.example": {"PUBLIC_HOST": "", **config.SERVER_DEFAULTS},
+    "client.conf.example": {
+        "SERVER_HOST": "",
+        "DEVICE_NAME": "",
+        "OFFLINE": "false",
+        "ENROLLMENT_B64": "",
+    },
+}
+
+
+def check_example(name, data):
+    """A renamed or edited enrollment must never travel inside a generic bundle."""
+    defaults = EXAMPLES[name]
+    seen = set()
+    for line in data.decode("utf-8-sig").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key in seen or value.strip() != defaults.get(key):
+            raise config.Problem(f"{name} 必须保留默认示例。请将站点配置另存到 .conf 文件。")
+        seen.add(key)
+    if seen != defaults.keys():
+        raise config.Problem(f"{name} 缺少示例字段，请从项目中恢复完整模板。")
+
+
+def server_profile(path):
+    """Keep optional fields omitted. Only serialize values from the validated profile."""
+    checked = config.server(path)
+    fields = {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        key = line.partition("=")[0]
+        if key not in config.SERVER_FIELDS:
+            continue
+        value = checked[key]
+        if isinstance(value, list):
+            value = ",".join(value)
+        elif isinstance(value, bool):
+            value = str(value).lower()
+        fields[key] = value
+    return "".join(f"{key}={value}\n" for key, value in fields.items()).encode()
 
 
 def payload(osname, prefill, server=True):
     pkg = release.baseline(osname)
     binary = f"vendor/easytier/{pkg.tag}/{pkg.name}"
-    release.check_archive(pkg, ROOT / binary)
     names = COMMON + [binary]
     if osname == "linux":
         names += [
-            "deploy/linux_commands.py",
-            "deploy/linux_etctl.sh",
+            *upgrade.LINUX_FILES,
             "install.sh",
             "server.conf.example",
             "lab/linux.py",
@@ -90,29 +120,23 @@ def payload(osname, prefill, server=True):
                 H11,
                 "vendor/h11/LICENSE.txt",
                 "vendor/h11/README.md",
-                "tools/package.py",
-                "tools/server-install.sh",
-                "deploy/desk.py",
-                "deploy/admission.py",
-                "deploy/admin_packages.py",
-                "deploy/local_admin.py",
-                "deploy/inventory.py",
-                "deploy/etctl.py",
-                "deploy/terminal.py",
-                "deploy/desk/index.html",
-                "deploy/desk/style.css",
-                "deploy/desk/desk.js",
+                *upgrade.SERVER_FILES,
             ]
     else:
-        if hashlib.sha256((ROOT / PYZIP).read_bytes()).hexdigest() != PYHASH:
-            raise ValueError("Python archive mismatch")
         names += CLIENT_FILES
     entries = {}
     for name in names:
         p = ROOT / name
         if p.is_symlink() or p.resolve() != p:
             raise ValueError("unexpected link " + name)
-        data = p.read_bytes()
+        # Package exactly the bytes that passed verification.
+        data = release.read_archive(pkg, p) if name == binary else p.read_bytes()
+        if name in EXAMPLES:
+            check_example(name, data)
+        if name == PYZIP and hashlib.sha256(data).hexdigest() != PYHASH:
+            raise ValueError("Python archive mismatch")
+        if name == H11 and hashlib.sha256(data).hexdigest() != config.H11_SHA256:
+            raise ValueError("h11 wheel mismatch")
         if name == "VERSION" or name.endswith(
             (".sh", ".py", ".example", ".md", ".html", ".css", ".js")
         ):
@@ -123,23 +147,17 @@ def payload(osname, prefill, server=True):
     if server and osname == "linux":
         entries.update(payload("windows", None, server=False))
     if prefill and osname == "linux":
-        config.server(prefill)
-        # Use only known, validated parameters; never copy comments or unrelated files.
-        cleaned = "\n".join(
-            line
-            for line in prefill.read_text(encoding="utf-8-sig").splitlines()
-            if line and line.partition("=")[0] in config.SERVER_FIELDS
-        )
-        entries[PREFIX + "server.conf"] = (cleaned + "\n").encode()
+        entries[PREFIX + "server.conf"] = server_profile(prefill)
     return entries
 
 
 def write_zip_item(archive, name, value):
-    # A timestamp-only change must not invalidate every deployed site ZIP.
+    # The large embedded archives are already compressed. Store the remaining
+    # files verbatim too so zlib and zlib-ng generate byte-identical packages.
     item = zipfile.ZipInfo(name)
     item.create_system = 3
     item.external_attr = (0o100700 if name.endswith(".sh") else 0o100600) << 16
-    item.compress_type = zipfile.ZIP_STORED if name.endswith(".zip") else zipfile.ZIP_DEFLATED
+    item.compress_type = zipfile.ZIP_STORED
     archive.writestr(item, value)
 
 
@@ -169,7 +187,7 @@ def server_zip(out, prefill=None):
                 z.read("EasyTier-Server/" + k) != data for k, data in contents.items()
             ):
                 raise ValueError("server ZIP validation failed")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = upgrade.digest(path)
         if prefill is None:
             # Exercise the same validation the installed updater runs before staging.
             upgrade.validate_zip(
@@ -224,17 +242,13 @@ def pack(out, osname, prefill=None):
         else:
             with zipfile.ZipFile(dst, "w") as archive:
                 for k, v in items.items():
-                    obj = zipfile.ZipInfo(k)
-                    obj.compress_type = (
-                        zipfile.ZIP_STORED if k.endswith(".zip") else zipfile.ZIP_DEFLATED
-                    )
-                    archive.writestr(obj, v)
+                    write_zip_item(archive, k, v)
             with zipfile.ZipFile(dst) as archive:
                 if archive.namelist() != list(items) or any(
                     archive.read(k) != v for k, v in items.items()
                 ):
                     raise ValueError("incorrect ZIP contents")
-        digest = hashlib.sha256(dst.read_bytes()).hexdigest()
+        digest = upgrade.digest(dst)
         os.replace(dst, out / name)
     return f"{digest}  {name}"
 

@@ -2,10 +2,12 @@
 # ruff: noqa: E402
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import ssl
@@ -19,10 +21,10 @@ APP = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP))
 sys.path.insert(1, str(APP.parent / "lab"))
 from config import DESK_PORT, JOIN_PORT, LOOPBACK, Problem, read, save
-from renewal import Agent, Authority, Refused, Retry
+from renewal import Agent, Authority, Grant, Refused, Retry
 
 if os.name != "nt":
-    from authority import Web, enroll, grant_lock
+    from authority import Web, enroll, grant_lock, recover_enrollment
 
 
 def log(message):
@@ -48,6 +50,34 @@ def tool(bin_path, port, *cmd):
 
 def credentials(bin_path, *cmd):
     return tool(bin_path, LOOPBACK["MGMT"], "credential", *cmd)
+
+
+def _renewal_reply(action, raw):
+    """Treat interrupted replies as transport failures, not a change of device identity."""
+    if not raw.endswith(b"\n"):
+        raise Retry("incomplete renewal response")
+    try:
+        reply = json.loads(raw)
+        state = reply["state"]
+        if state == "denied":
+            raise Refused("credential rejected")
+        if (action, state) in (
+            ("check", "unchanged"),
+            ("confirm", "confirmed"),
+            ("abort", "cancelled"),
+        ):
+            return reply
+        if action == "check" and state == "offered":
+            grant = Grant(**reply["grant"])
+            if (
+                type(grant.expiry_unix) is int
+                and re.fullmatch("rotate-[0-9a-f]{32}", grant.credential_id)
+                and len(base64.b64decode(grant.credential_secret, validate=True)) == 32
+            ):
+                return reply
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise Retry("unexpected renewal response")
 
 
 def ready(port, host="127.0.0.1"):
@@ -309,28 +339,73 @@ class Runtime:
     def cli(self, *args):
         return credentials(self.bin, *args)
 
+    def wait_server(self):
+        """Supervise the initial startup before provisioning any accounts or grants."""
+        jobs = (
+            ("mgmt", "管理网", self.mgmt),
+            ("biz", "业务中继", self.biz),
+            ("web", "Web 控制台", self.web),
+        )
+        listeners = (
+            ("Web 控制台", LOOPBACK["WEB"]),
+            ("配置下发", LOOPBACK["RAW"]),
+            ("管理网入口", self.cfg["MGMT_PORT"]),
+            ("业务中继", self.cfg["BUSINESS_PORT"]),
+        )
+        retried = set()
+        waiting = "服务进程"
+
+        def started():
+            nonlocal waiting
+            for name, label, launch in jobs:
+                code = self.jobs[name].poll()
+                if code is None:
+                    continue
+                if name in retried:
+                    raise Problem(f"{label}进程重试后仍退出，退出码 {code}。请检查端口和系统日志。")
+                waiting = label
+                if time.monotonic() >= self.retry.get(name, 0):
+                    log(f"{label}进程提前退出，退出码 {code}，正在重试。")
+                    retried.add(name)
+                    launch()
+                return False
+            for label, port in listeners:
+                waiting = f"{label} TCP {port}"
+                if not ready(port):
+                    return False
+            for label, port in (("管理网", LOOPBACK["MGMT"]), ("业务网", LOOPBACK["BIZ"])):
+                waiting = f"{label}本机 RPC {port}"
+                if not tool(self.bin, port, "peer"):
+                    return False
+            return True
+
+        try:
+            wait(started, self.stop, timeout=55)
+        except TimeoutError:
+            raise Problem(f"{waiting} 启动超时。请检查进程状态、端口和主机资源。") from None
+
     def prepare_server(self):
         c = self.cfg
         self.mgmt()
         self.biz()
         self.web()
-        wait(
-            lambda: ready(LOOPBACK["WEB"])
-            and ready(LOOPBACK["RAW"])
-            and ready(c["MGMT_PORT"])
-            and ready(c["BUSINESS_PORT"])
-            and tool(self.bin, LOOPBACK["MGMT"], "peer")
-            and tool(self.bin, LOOPBACK["BIZ"], "peer"),
-            self.stop,
-        )
+        self.wait_server()
         if not (self.data / "business.json").exists():
-            Web(self.data).bootstrap(c)
+            try:
+                Web(self.data).bootstrap(c)
+            except TimeoutError:
+                # Do not replay password changes or a network creation with an unknown outcome.
+                raise Problem(
+                    "本机 Web API 初始化账号或业务网超时，请检查控制台及数据库。"
+                ) from None
         if not (self.data / "initialized").exists():
-            for k in ("ADMIN_DEVICES", "DEVICES"):
-                for name in c[k]:
-                    if not (self.data / "devices" / name / "identity.json").is_file():
-                        enroll(self.data, self.cli, name, k == "ADMIN_DEVICES")
-            save(self.data / "initialized", {"ok": True})
+            with grant_lock(self.data):
+                recover_enrollment(self.data, self.cli)
+                for k in ("ADMIN_DEVICES", "DEVICES"):
+                    for name in c[k]:
+                        if not (self.data / "devices" / name / "identity.json").is_file():
+                            enroll(self.data, self.cli, name, k == "ADMIN_DEVICES")
+                save(self.data / "initialized", {"ok": True})
         try:
             self.apps.init_package()
         except (Problem, Retry, OSError, sp.TimeoutExpired):
@@ -343,14 +418,26 @@ class Runtime:
         cert = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
         fingerprint = hashlib.sha256(cert).hexdigest()
         for meta in (self.data / "devices").glob("*/identity.json"):
-            info = read(meta)
-            if info["ip"] != src:
+            try:
+                info = read(meta)
+            except (OSError, ValueError):
+                # A damaged neighbor must not disable every other device.
+                continue
+            if not isinstance(info, dict) or info.get("ip") != src:
                 continue
             auth = Authority(self.cli, meta.parent / "authority.json")
-            if not auth.record.enabled:
+            if (
+                info.get("name") != meta.parent.name
+                or auth.record.enabled is not True
+                or auth.record.address != src
+            ):
                 break
             if kind in ("HTTPS_PORT", "DESK"):
-                if not info["admin"] or info["browser"] != fingerprint:
+                if (
+                    info.get("admin") is not True
+                    or auth.record.group != "admins"
+                    or info.get("browser") != fingerprint
+                ):
                     break
             elif auth.record.identity != fingerprint:
                 break
@@ -428,15 +515,8 @@ class Runtime:
             with self.tls.wrap_socket(sock, server_hostname=self.ip) as link:
                 link.settimeout(30)
                 link.sendall(json.dumps(dict(action=action, claimed=claimed)).encode() + b"\n")
-                data = link.makefile("rb").readline(8192)
-                if not data:
-                    raise Retry("exchange failed")
-                result = json.loads(data)
-                if result["state"] == "denied":
-                    raise Refused("credential rejected")
-                if result["state"] == "retry":
-                    raise Retry("verification pending")
-                return result
+                with link.makefile("rb") as stream:
+                    return _renewal_reply(action, stream.readline(8192))
 
     def linked(self):
         return self.live("mgmt") and len(tool(self.bin, LOOPBACK["MGMT"], "peer")) >= 2

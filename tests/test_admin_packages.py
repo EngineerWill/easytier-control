@@ -43,7 +43,7 @@ class AdminPackages(TestCase):
             OFFLINE=True,
             MGMT_CIDR="10.240.61.0/24",
             BUSINESS_CIDR="10.240.62.0/24",
-            **dict(zip(config.PORT_KEYS, range(31000, 31006))),
+            **dict(zip(config.PORT_KEYS, range(31000, 31006), strict=True)),
         )
 
     @staticmethod
@@ -104,7 +104,7 @@ class AdminPackages(TestCase):
         targets = packages.sync(self.home)
         self.assertEqual(targets, [self.dest, other.parent / "EasyTier-Admin-spare.zip"])
         self.assertEqual(self.base.read_bytes(), before)
-        for path, profile in zip(targets, (conf, other)):
+        for path, profile in zip(targets, (conf, other), strict=True):
             with zipfile.ZipFile(path) as z:
                 self.assertEqual(z.namelist(), [*self.files, packages.CLIENT])
                 self.assertEqual(z.read(packages.CLIENT), profile.read_bytes())

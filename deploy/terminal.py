@@ -42,7 +42,7 @@ class Screen:
     def __init__(self, win, console, curses):
         self.win, self.console, self.c = win, console, curses
         self.page = self.index = 0
-        self.term = self.message = ""
+        self.term = self.message = self.load_error = ""
         self.data = {}
         self.rows = []
         self.title = self.highlight = curses.A_REVERSE | curses.A_BOLD
@@ -94,25 +94,27 @@ class Screen:
         selected = self.rows[self.index]["name"] if keep and self.rows else None
         self.updated = time.monotonic()
         self.rows, self.data, self.index = [], {}, 0
+        self.load_error = ""
         try:
             if self.page == 2:
-                self.data = self.console.devices()
-                self.rows = [r for r in self.data["devices"] if match(r, self.term)]
+                data = self.console.devices()
+                self.rows = [r for r in data["devices"] if match(r, self.term)]
             else:
-                self.data = self.console.queue()
+                data = self.console.queue()
                 if self.page != 3:
                     self.rows = [
                         r
-                        for r in self.data["rows"]
+                        for r in data["rows"]
                         if (self.page == 1 or r["state"] == "pending") and match(r, self.term)
                     ]
             if selected:
                 self.index = next((i for i, r in enumerate(self.rows) if r["name"] == selected), 0)
+            self.data = data
             self.synced = time.strftime("%H:%M:%S")
         except Problem as exc:
-            self.message = str(exc)
+            self.load_error = str(exc)
         except Exception as exc:
-            self.message = f"读取失败（{type(exc).__name__}），请按 R 重试。"
+            self.load_error = f"读取失败（{type(exc).__name__}），请按 R 重试。"
 
     def package_view(self):
         data = self.data
@@ -125,8 +127,10 @@ class Screen:
         self.line(11, "  管理员专属 · 含私钥，按设备分别交付", self.accent)
         self.line(12, "  /opt/easytier-control/data/exports/<设备>/EasyTier-Admin-<设备>.zip")
         self.line(13, "  运行 sudo etctl packages 可查看所有有效包的完整路径。")
-        if data["paused"] or data["expires"] <= data["now"]:
-            self.line(5, "  暂不可用，请检查接入凭据。", self.c.A_BOLD)
+        if data["paused"]:
+            self.line(5, "  接入凭据正在恢复，请稍后按 R 刷新。", self.c.A_BOLD)
+        elif data["expires"] <= data["now"]:
+            self.line(5, "  通用包已过期，按 T 更换凭据后重新分发。", self.c.A_BOLD)
 
     def table(self, h, w):
         devices = self.page == 2
@@ -166,12 +170,12 @@ class Screen:
                 self.highlight if i == self.index else 0,
             )
         if not self.rows:
-            self.line(
-                5,
-                "  没有匹配的记录。"
-                if self.term
-                else "  暂无记录。专属配置设备请在「3 设备与业务网」查看。",
-            )
+            if self.term:
+                self.line(5, "  没有匹配的记录。按 Esc 清空搜索。")
+            elif devices:
+                self.line(5, "  暂无已签发设备。按 N 签发专属配置。")
+            else:
+                self.line(5, "  暂无记录。专属配置设备请在「3 设备与业务网」查看。")
         else:
             r = self.rows[self.index]
             self.line(h - 8, " " + "─" * (w - 3), self.accent)
@@ -186,7 +190,11 @@ class Screen:
                     + "    控制台 "
                     + status(r["registered"], "已登记", "未登记")
                     + "    业务网 "
-                    + status(r["business_online"], "中继可见", "中继未见"),
+                    + (
+                        "未授权"
+                        if r["member"] is False
+                        else status(r["business_online"], "中继可见", "中继未见")
+                    ),
                 )
                 self.line(h - 5, f"  管理 IP {r['ip']}    业务 IP {r['business_ip'] or '—'}")
             else:
@@ -231,6 +239,8 @@ class Screen:
                 if self.page == 2:
                     other = len(self.data["unmatched"])
                     meta += f"    {other} 位未匹配成员，详见 devices" if other else "    R 刷新设备"
+                elif self.page == 1 and not self.data["paused"]:
+                    meta += "    当前权限和 IP 见 3 设备与业务网"
                 else:
                     meta += "    审批暂停" if self.data["paused"] else "    每 5 秒刷新"
                 if self.term:
@@ -243,7 +253,7 @@ class Screen:
         self.line(h - 4, " " + "─" * (w - 3), self.accent)
         self.line(h - 3, "  " + KEYS[self.page], self.c.A_BOLD)
         self.line(h - 2, "  1–4 切换   ↑↓ 选择   PgUp/PgDn 翻页   R 刷新   Esc 清空搜索   Q 退出")
-        self.line(h - 1, "  " + self.message, self.accent)
+        self.line(h - 1, "  " + (self.load_error or self.message), self.accent)
         return True
 
     def device_action(self, key, row):
@@ -256,26 +266,39 @@ class Screen:
             )
             if role in ("USER", "ADMIN"):
                 self.message = self.console.device("issue", name, admin=role == "ADMIN")
+            elif role:
+                self.message = "角色须输入 USER 或 ADMIN，未签发设备。"
             return
         if not row or key not in ("a", "w", "x"):
             return
         name, ip = row["name"], None
+        confirm = "输入完整设备标识以确认"
         if key == "a":
-            ip = self.prompt("指定业务 IPv4，回车自动分配或保留原地址", name)
+            ip = self.prompt(
+                "指定业务 IPv4，回车自动分配或保留原地址",
+                f"{name}   业务网 {self.console.network['BUSINESS_CIDR']}",
+            )
             if ip is None:
                 return
             hint = "批准业务访问  " + (ip or "自动分配或保留原地址")
         elif key == "w":
             hint = "撤销业务访问，离线设备重新同步后生效"
         else:
-            hint = "吊销管理凭据，需先移除业务权限，原凭据无法恢复"
-        if self.prompt("输入完整设备标识以确认", f"{name}   {hint}") == name:
+            hint = "吊销前须先撤销业务权限"
+            confirm = "凭据吊销后无法恢复，输入完整设备标识以确认"
+        answer = self.prompt(confirm, f"{name}   {hint}")
+        if answer == name:
             action = {"a": "approve", "w": "withdraw", "x": "revoke"}[key]
             self.message = self.console.device(action, name, ip=ip or None)
+        elif answer:
+            self.message = "设备标识不匹配，未更改权限。"
 
     def act(self, key):
         row = self.rows[self.index] if self.rows else None
         self.message = "已取消。"
+        if self.page != 3 and not row and key != "n":
+            self.message = "没有可操作的设备，请按 R 刷新或清空搜索。"
+            return
         if self.page < 2 and row and key in ("a", "d"):
             if self.data["paused"] or row["state"] != "pending":
                 raise Problem("当前申请不可处理，请刷新。")

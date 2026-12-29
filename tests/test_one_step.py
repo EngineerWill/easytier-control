@@ -1,6 +1,7 @@
 """Exercise ZIP layout and deploy decisions without using any real site data."""
 
 import hashlib
+import io
 import os
 import subprocess
 import sys
@@ -74,6 +75,47 @@ class DeploymentPackage(TestCase):
         self.assertTrue(args.offline)
         self.assertEqual(self.state["network"]["ADMIN_DEVICES"], ["old-admin"])
 
+    def test_existing_site_explains_why_template_cannot_change_business_subnet(self):
+        self.profile.write_text("PUBLIC_HOST=192.0.2.7\nBUSINESS_CIDR=10.88.20.0/24\n")
+        conf = config.server(self.profile)
+        self.assertEqual(conf["MGMT_CIDR"], self.config["MGMT_CIDR"])
+        self.assertEqual(conf["BUSINESS_CIDR"], "10.88.20.0/24")
+        with self.assertRaisesRegex(config.Problem, "BUSINESS_CIDR.*网段.*update"):
+            setup.check_server_profile(self.profile, conf, self.state["network"])
+        self.assertEqual(self.state["network"]["BUSINESS_CIDR"], "10.240.62.0/24")
+
+    def test_no_abbreviated_uninstall_confirmation_or_ignored_options(self):
+        with (
+            patch.object(sys, "argv", ["setup.py", "uninstall", "--y"]),
+            patch.object(sys, "stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as result,
+        ):
+            setup.main()
+        self.assertEqual(result.exception.code, 2)
+        for args in (["status", "--yes"], ["update", "--config", "ignore"], ["stop", "--ip", "x"]):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["setup.py", *args]),
+                patch.object(setup, "requirements", side_effect=AssertionError("would deploy")),
+                patch.object(os, "umask"),
+                self.assertRaises(config.Problem),
+            ):
+                setup.main()
+
+    def test_diagnosis_and_shutdown_available_without_tun(self):
+        with (
+            patch.object(setup, "WIN", False),
+            patch.object(setup.platform, "machine", return_value="x86_64"),
+            patch.object(Path, "is_dir", return_value=True),
+            patch.object(Path, "is_char_device", return_value=False),
+            patch.object(setup.shutil, "which", side_effect=lambda name: name),
+        ):
+            for action in ("status", "stop", "uninstall", "register-cli", "check-update"):
+                setup.requirements(action)
+            for action in ("server", "client", "start", "restart", "update", "rollback"):
+                with self.subTest(action=action), self.assertRaisesRegex(config.Problem, "TUN"):
+                    setup.requirements(action)
+
     def test_sanitized_config_rejects_unknown_secrets(self):
         self.profile.write_text("PUBLIC_HOST=192.0.2.7\nPASSWORD=ignored\n")
         with self.assertRaises(config.Problem):
@@ -97,3 +139,26 @@ class DeploymentPackage(TestCase):
         ]:
             output = subprocess.check_output(["bash", str(wrapper), *flags], text=True)
             self.assertEqual(output.splitlines(), expected)
+        invalid = subprocess.run(["bash", wrapper, "menu", "--check"], capture_output=True)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn(b"--check", invalid.stderr)
+
+    def test_ubuntu_preflight_recognizes_both_client_packages_and_server(self):
+        if os.name != "posix":
+            self.skipTest("Bash launcher")
+        for profile in ("join.json", "client.conf", "server.conf"):
+            with self.subTest(profile=profile):
+                server = profile == "server.conf"
+                root = self.home / ("site " + profile)
+                app = (root if server else root / "payload") / "deploy"
+                app.mkdir(parents=True)
+                if server:
+                    (app / "etctl.py").touch()
+                (root / profile).touch()
+                (root / "install.sh").write_bytes((ROOT / "install.sh").read_bytes())
+                (app / "setup.py").write_text("import sys\nprint(*sys.argv[1:])\n")
+                out = subprocess.check_output(
+                    ["bash", root / "install.sh", "--check", "--offline"], text=True
+                )
+                action = "deploy" if server else "client"
+                self.assertEqual(out.strip(), action + " --check --offline")

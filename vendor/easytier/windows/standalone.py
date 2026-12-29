@@ -322,7 +322,8 @@ def install(args, home, opts):
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             files = {filename: z.read(key) for key, filename in pkg.archive_members(z).items()}
         retired = [
-            name for name in release.WINDOWS_LEGACY
+            name
+            for name in release.WINDOWS_LEGACY
             if name not in files and name in previous.get("files", {})
         ]
         for filename in [*files, *retired]:

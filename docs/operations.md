@@ -50,8 +50,9 @@
 
 通过 `etctl` 维护本机，Ubuntu 命令前加 `sudo`。旧机器先从正式版安装包执行一次 [register-cli](deploy.md#系统命令)。服务端更新不会主动改动其他客户端。服务器应先备份并保留云控制台或独立 SSH，确认正常后再分批更新终端。
 
+- 私有仓库优先使用[本地包维护](deploy.md#使用本地安装包维护)。在已核验的 `EasyTier-Server` 目录内，Ubuntu 执行 `sudo bash install.sh update`，Windows 执行 `.\app\install.cmd update`。每台机器独立维护。菜单不会使用 GitHub 账号或令牌，无法匿名获取私有正式版。
 - `check-update` 读取 [Control 正式版](https://api.github.com/repos/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方正式版](https://api.github.com/repos/EasyTier/EasyTier/releases/latest) 的元数据，不下载程序、不切换服务。两个仓库使用独立版本号。
-- `update` 再次检查，用户确认后只安装本轮显示的版本组合。下载器只接受对应仓库和精确标签的 HTTPS 发布地址，要求 GitHub 提供文件大小和 SHA-256。通用包还会核对内部版本、路径和空白配置。不会将公开模板写入现有站点。校验依赖 GitHub 和仓库发布权限的可信性，摘要本身不构成独立数字签名。
+- `update` 再次检查，用户确认后只安装本轮显示的版本组合。下载器只接受对应仓库和精确标签的 HTTPS 发布地址，要求 GitHub 提供文件大小和 SHA-256。通用包还会核对内部版本、路径和空白配置。不会将空白模板写入现有站点。校验依赖 GitHub 和仓库发布权限的可信性，摘要本身不构成独立数字签名。
 - 下载和解压在本机受保护目录内进行。确认后若安装状态改变，会取消本次切换。版本信息不可用、摘要不符或目标版本比本机旧时停止。切换前保留原有数据，启动检查失败时尝试恢复本次切换前的程序和数据。
 - `rollback` 使用安装记录指向的上一版程序，核验备份摘要后再次备份并切换。沿用现有数据库和凭据，避免撤销记录被旧数据覆盖。没有可用历史记录时，只在本机有合适的回退包且核心高于基线时允许回退核心。备份损坏会中止。若服务无法恢复，保留错误中显示的备份路径，并通过独立登录通道检查。
 - 服务程序和维护入口位于安装目录的 `app/` 和 `app/maintenance/`。安装记录写入 `version.json`。卸载会保留 `backups/`，其中包括敏感数据，禁止公开上传。
@@ -62,7 +63,7 @@
 1. 更新根目录的 `VERSION`，使用 `v主版本.次版本.修订号`。在隔离环境验证后合入 `main`。
 2. 在该提交上创建同名 Git 标签并推送。正常推送 `main` 只运行检查并生成临时构建产物。正式版发布工作只接受本仓库中、位于 `main` 历史上、与文件版本一致的标签。
 3. 工作流在 Ubuntu 和 Windows 上执行检查，核对两次干净构建的 ZIP 摘要一致，再发布 `EasyTier-Server.zip` 和 `EasyTier-Server.zip.sha256`。不要覆盖已发布的版本，更改代码后发布新版本。不要使用 `--prefill` 构建公开包。
-4. 发布后检查 [最新正式版](https://github.com/EngineerWill/easytier-control/releases/latest) 和匿名下载摘要。通过两种系统的 `check-update` 确认可见的版本。
+4. 发布后检查 [最新正式版](https://github.com/EngineerWill/easytier-control/releases/latest) 和下载摘要。私有项目通过有权限的账号取回通用包，核验后在隔离副本上升级。仅对允许匿名访问的发布，另用两个平台的 `check-update` 检查可见版本。
 
 ## 程序选择和回退
 
@@ -91,5 +92,14 @@
 ## 快速回归
 
 从项目根目录执行单元测试。Linux 使用 `python3 -I -B -m unittest discover -s tests -v`，Windows 使用 `py -3 -I -B -m unittest discover -s tests -v`。测试使用虚拟时间和临时样本 ZIP，不下载程序，也不修改系统时间。
+
+代码检查使用 Python 3.10 语法基线和 [ruff.toml](../ruff.toml) 中的统一规则。以下命令从仓库根目录运行，分别检查代码、格式和审批页行为。Node.js 18 及以上版本可直接运行网页测试，无需安装 npm 包。Ruff 和 Node.js 只用于开发与检查。
+
+```bash
+uvx --from ruff==0.14.10 ruff check .
+uvx --from ruff==0.14.10 ruff format --check .
+node --test tests/desk.test.js
+npx --yes --ignore-scripts --package=prettier@3.5.3 -- prettier --check deploy/desk tests/desk.test.js
+```
 
 完整的本机隔离验证命令见 [README](../README.md)。

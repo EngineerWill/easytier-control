@@ -8,12 +8,16 @@ root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 resources="$root"
 if [[ ! -f "$resources/deploy/setup.py" ]]; then resources="$root/payload"; fi
 [[ -f "$resources/deploy/setup.py" ]] || { echo '请完整解压安装包后再运行。' >&2; exit 2; }
-if [[ $# -eq 0 && ! -f "$root/deploy/etctl.py" && ( -f "$root/client.conf" || -f "$root/join.json" ) ]]; then
-    set -- client
-fi
-if [[ $# -eq 0 && -f "$root/deploy/etctl.py" && -f "$root/server.conf" ]]; then
-    set -- deploy
-fi
+# A bare --check or --offline uses the same profile as a no-argument install.
+case "${1-}" in
+    ''|--check|--offline|--label|--label=*)
+        if [[ ! -f "$root/deploy/etctl.py" && ( -f "$root/client.conf" || -f "$root/join.json" ) ]]; then
+            set -- client "$@"
+        elif [[ -f "$root/deploy/etctl.py" && -f "$root/server.conf" ]]; then
+            set -- deploy "$@"
+        fi
+        ;;
+esac
 menu_conf=""
 if [[ $# -eq 3 && "$1" == menu && "$2" == --config ]]; then
     menu_conf=$3
@@ -22,10 +26,14 @@ elif [[ $# -eq 1 && "$1" == menu ]]; then
     set --
 fi
 if [[ $# -eq 0 ]]; then
-    echo '1  部署云服务器        2  安装客户端'
+    if [[ -f "$root/deploy/etctl.py" ]]; then
+        echo '1  部署云服务器        2  安装客户端'
+    else
+        echo '2  安装客户端'
+    fi
     echo '3  查看状态            4  启动'
     echo '5  停止                6  重启'
-    echo '7  更新程序            8  手动回退 v2.7.2'
+    echo '7  用本安装包更新      8  用本安装包和随附核心 v2.7.2 更新'
     echo '9  卸载并保留备份      0  退出'
     if [[ -f "$root/deploy/etctl.py" ]]; then
         echo '10 终端管理台（申请审批、设备、业务网、通用包）'
@@ -49,6 +57,8 @@ if [[ $# -eq 0 ]]; then
     esac
 fi
 case "$1" in
+    deploy|server)
+        [[ -f "$root/deploy/etctl.py" ]] || { echo '请使用 EasyTier-Server.zip 部署服务器。' >&2; exit 2; } ;;
     tui|queue|devices|accept|reject|join-package|rotate-join|packages)
         [[ -f "$root/deploy/etctl.py" ]] || { echo '终端管理台需要 Ubuntu 服务器包。' >&2; exit 2; }
         exec /usr/bin/python3 -I -B -u "$root/deploy/etctl.py" "$@" ;;
@@ -71,7 +81,12 @@ if [[ "$check" == no ]]; then
     [[ $EUID -eq 0 ]] || { echo '请使用 sudo bash install.sh 操作' >&2; exit 1; }
     if [[ "$1" == server || "$1" == deploy || "$1" == client ]]; then
         [[ -f "$conf" || ( "$1" == client && -f "$root/join.json" ) ]] || { echo "请使用本站通用包，或准备 $conf。" >&2; exit 2; }
-        if [[ -f $conf ]] && grep -Eq '^OFFLINE=true[[:space:]]*$' "$conf"; then offline=yes; fi
+        if [[ -f $conf ]] && grep -Eq $'^(\xef\xbb\xbf)?OFFLINE=[[:space:]]*true[[:space:]]*$' "$conf"; then offline=yes; fi
+        # The common ZIP has no client.conf. Check its generated, single-line
+        # profile before attempting to install Python or other dependencies.
+        if [[ $1 == client && -f "$root/join.json" ]] && grep -Eq '"offline"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]' "$root/join.json"; then
+            offline=yes
+        fi
         [[ -d /run/systemd/system && -c /dev/net/tun && $(uname -m) == x86_64 ]] || { echo '需要 x86_64 Ubuntu、systemd 和 TUN。' >&2; exit 2; }
         missing=()
         command -v python3 >/dev/null || missing+=(python3)
@@ -81,7 +96,7 @@ if [[ "$check" == no ]]; then
         [[ -s /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
         if (( ${#missing[@]} )); then
             echo "缺少依赖：${missing[*]}"
-            [[ $offline == no ]] || exit 2
+            [[ $offline == no ]] || { echo '离线安装不会执行 apt。请先准备以上依赖。' >&2; exit 2; }
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
         fi

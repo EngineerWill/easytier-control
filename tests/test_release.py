@@ -11,7 +11,10 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import package  # noqa: E402
+
 import release as rel  # noqa: E402
 
 
@@ -22,6 +25,64 @@ def fixture(tag):
             archive.writestr(path, (tag + ":" + path).encode())
     raw = stream.getvalue()
     return rel.Package("linux", tag, hashlib.sha256(raw).hexdigest(), len(raw)), raw
+
+
+class PackagingTests(unittest.TestCase):
+    def test_starter_lists_optional_networks_without_setting_them(self):
+        lines = package.START.splitlines()
+        self.assertEqual([s for s in lines if s and not s.startswith("#")], ["PUBLIC_HOST="])
+        for key in ("MGMT_CIDR", "BUSINESS_CIDR"):
+            self.assertIn(f"# {key}={package.config.SERVER_DEFAULTS[key]}", lines)
+
+    def test_changed_bundled_dependencies_abort_packaging(self):
+        with patch.object(rel, "read_archive", return_value=b"verified core"):
+            with (
+                patch.object(package.config, "H11_SHA256", "0" * 64),
+                self.assertRaisesRegex(ValueError, "h11"),
+            ):
+                package.payload("linux", None)
+            with (
+                patch.object(package, "PYHASH", "0" * 64),
+                self.assertRaisesRegex(ValueError, "Python"),
+            ):
+                package.payload("windows", None)
+
+    def test_site_details_in_examples_cannot_enter_a_release(self):
+        for name, line in (
+            ("server.conf.example", b"# missing fields"),
+            ("client.conf.example", b"DEVICE_NAME="),
+            ("client.conf.example", b"ENROLLMENT_B64=private-test-data"),
+            ("server.conf.example", b"PUBLIC_HOST=example.invalid"),
+            ("server.conf.example", b"PASSWORD=private-test-data"),
+            ("server.conf.example", b"PUBLIC_HOST=\nPUBLIC_HOST="),
+        ):
+            with self.subTest(name=name), self.assertRaises(package.config.Problem) as error:
+                package.check_example(name, line)
+            self.assertNotIn("private-test-data", str(error.exception))
+
+    def test_private_prefill_keeps_only_explicit_validated_values(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "server.conf"
+            path.write_text(
+                "# private note\nPUBLIC_HOST= 192.0.2.1\nADMIN_DEVICES=one, two\n"
+                "DEVICES=\nMGMT_PORT=41000\nOFFLINE=true\n",
+                encoding="utf-8-sig",
+            )
+            self.assertEqual(
+                package.server_profile(path),
+                b"PUBLIC_HOST=192.0.2.1\nADMIN_DEVICES=one,two\n"
+                b"DEVICES=\nMGMT_PORT=41000\nOFFLINE=true\n",
+            )
+
+    def test_zip_entries_do_not_depend_on_host_clock_or_compressor(self):
+        buf = io.BytesIO()
+        with patch.object(zipfile, "zlib", None), zipfile.ZipFile(buf, "w") as archive:
+            package.write_zip_item(archive, "install.sh", b"echo ready\n")
+        with zipfile.ZipFile(buf) as archive:
+            member = archive.getinfo("install.sh")
+            self.assertEqual(member.date_time, (1980, 1, 1, 0, 0, 0))
+            self.assertEqual(member.compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(member.external_attr >> 16, 0o100700)
 
 
 class ReleaseTests(unittest.TestCase):
@@ -78,6 +139,7 @@ class ReleaseTests(unittest.TestCase):
                 dict(
                     name=self.candidate.name,
                     size=len(self.body),
+                    state="uploaded",
                     digest="sha256:" + self.candidate.digest,
                     browser_download_url=self.candidate.url,
                 )
@@ -128,12 +190,32 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.health.call_count, 1)
         self.assertEqual(self.health.call_args.args[0].tag, rel.BASE)
 
+    def test_download_bounds_and_progress(self):
+        cache = rel.CACHE / self.candidate.digest
+        for data, elapsed in ((self.body[:-1], 1), (self.body + b"x", 1), (self.body, 181)):
+            with (
+                self.subTest(size=len(data), elapsed=elapsed),
+                patch.object(rel, "request", return_value=io.BytesIO(data)),
+                patch.object(rel.time, "monotonic", side_effect=[0, elapsed]),
+                self.assertRaises(ValueError),
+            ):
+                rel.download(self.candidate)
+            self.assertEqual(list(cache.iterdir()), [])
+        with (
+            patch.object(rel.time, "monotonic", side_effect=[0, 5]),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            path = rel.download(self.candidate)
+        self.assertEqual(path.read_bytes(), self.body)
+        self.assertIn("已下载", output.getvalue())
+
     def test_prerelease_or_bad_metadata(self):
         for field, value in [
             ("prerelease", True),
             ("draft", True),
             ("tag_name", "v0.0.1"),
             ("tag_name", "v9.0.0-rc1"),
+            ("tag_name", "v099.0.0"),
             ("assets", []),
         ]:
             with self.subTest(field=field):
@@ -142,13 +224,24 @@ class ReleaseTests(unittest.TestCase):
                 )
         for key, value in [
             ("size", rel.LIMIT + 1),
+            ("size", True),
+            ("size", float(len(self.body))),
+            ("state", "new"),
             ("digest", None),
+            ("digest", 1),
             ("browser_download_url", "https://example.invalid/test"),
         ]:
             asset = {**self.info["assets"][0], key: value}
             self.assertRaises(
                 ValueError, rel.parse_release, "linux", {**self.info, "assets": [asset]}
             )
+
+    def test_noncanonical_tag_cannot_bypass_pinned_baseline(self):
+        tag = "v02.7.2"
+        pkg = rel.Package("linux", tag, self.candidate.digest)
+        asset = self.info["assets"][0] | {"name": pkg.name, "browser_download_url": pkg.url}
+        with self.assertRaises(ValueError):
+            rel.parse_release("linux", self.info | {"tag_name": tag, "assets": [asset]})
 
     def test_runtime_failure_retries_exactly_once(self):
         self.health.side_effect = [RuntimeError("simulated unhealthy client"), None]

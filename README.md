@@ -1,18 +1,31 @@
-# EasyTier 双网集中管理
+# EasyTier Control 双网集中管理
 
 用一台 Linux 云服务器管理分散在不同地点的 Windows 电脑和 Linux 服务器，让管理员决定哪些设备可以加入业务网、使用哪个虚拟 IP，以及何时撤销访问。已获批的设备优先通过 P2P 通信，无法直连时经业务中继转发。
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-[下载正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
+[GitHub 正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
 ## 安装入口
 
-**只在服务器填一次地址。管理员和普通成员拿到各自的 ZIP 后，都不用再编辑配置。**
+**新站点只需在服务器填一次地址。管理员和普通成员拿到各自的 ZIP 后，都不用再编辑配置。** 已有站点请直接看[用本地包升级](#用本地包升级)。
 
-1. 下载 [EasyTier-Server.zip](https://github.com/EngineerWill/easytier-control/releases/latest/download/EasyTier-Server.zip) 和 [SHA-256 校验文件](https://github.com/EngineerWill/easytier-control/releases/latest/download/EasyTier-Server.zip.sha256)。在 Ubuntu 上执行 `sha256sum -c EasyTier-Server.zip.sha256`，通过后解压到空目录并进入 `EasyTier-Server`。公开包只有程序和空白配置，不含设备身份。
-2. 将 `server.conf` 中的 `PUBLIC_HOST` 填成服务器公网 IPv4 或域名。其他字段可省略。首次默认管理员标识为 `admin-pc`。放行管理 TCP 12120 和业务 TCP/UDP 12110，网页、配置、续期和 RPC 端口只在内部使用。
-3. 在服务器的 SSH 终端运行 `sudo bash install.sh`。安装器预检后部署服务并打印两类包的路径、CA 摘要及管理入口。已有双网站点会保留身份、成员、网段和数据库。代码变更会触发备份和短暂重启，版本相同则复查安装包。
+1. 取得可信的 `EasyTier-Server.zip` 和同名 `.sha256` 文件。私有仓库需要用有权限的账号登录 [GitHub Releases](https://github.com/EngineerWill/easytier-control/releases/latest) 下载，也可以使用管理员提供的本地包。通用服务器包只含程序与空白模板。
+2. 云安全组和主机防火墙为管理网放行 TCP `12120`，为业务网放行 TCP/UDP `12110`。保留 SSH 和旧网端口。网页、配置、续期和 RPC 端口仅供内部使用，详见[端口清单](docs/deploy.md)。
+3. 通过 SSH 在 Ubuntu 上校验并解压到空目录，编辑 `server.conf`。将 `PUBLIC_HOST` 填成实际公网 IPv4 或域名，不带协议和端口。默认首台管理员标识为 `admin-pc`。部署完成后终端会显示两类包的路径、证书摘要和管理入口。
+
+```bash
+sha256sum -c EasyTier-Server.zip.sha256 &&
+python3 -m zipfile -e EasyTier-Server.zip . &&
+cd EasyTier-Server &&
+nano server.conf &&
+sudo bash install.sh --check &&
+sudo bash install.sh
+```
+
+**网段在首次部署前选择。** 默认管理网 `10.240.61.0/24`，业务网 `10.240.62.0/24`。例如需要把业务网改到 `10.88.20.0/24`，在 `server.conf` 中设置 `BUSINESS_CIDR=10.88.20.0/24`。两张网不能重叠，还要避开云内网、各地局域网及旧 VPN。已部署站点沿用原网段，重跑安装不会迁移已有设备。[更改地址的适用范围](docs/deploy.md#选择网段和固定地址)
+
+### 分发客户端与批准入网
 
 | 给谁 | 从服务器安全取回 | 解压后的操作 |
 |---|---|---|
@@ -21,7 +34,11 @@
 
 **管理员包内有私钥，一台设备一个包。** 普通成员包带有限期的申请凭据，可交给本站成员，不要公开。服务器上使用 `sudo etctl packages` 检查并修复两类包。两个包均有同名 `.sha256` 文件。
 
-**批准新设备。** 在服务器执行 `sudo etctl tui`，按 **1** 打开「待审批」，用 ↑↓ 选设备，按 **A** 并输入申请人提供的 8 位核对码。管理员已有管理权限，如也需加入业务网，在管理台按 **3**，选中设备后按 **A** 授权。Windows 管理员如需使用网页，先核对 CA 摘要，一致且信任时输入 `TRUST`。仅用终端管理可回车跳过。
+**普通成员** 安装时保持窗口打开。管理员在服务器执行 `sudo etctl tui`，按 **1** 打开「待审批」，用 ↑↓ 选设备，按 **A** 输入申请人提供的 8 位核对码。批准一次即可。电脑名可以重复，务必核对完整标识和核对码。
+
+**管理员电脑** 先取得管理权限。如也要访问业务网，等安装并登记后，在服务器执行 `sudo etctl approve admin-pc`，或在管理台按 **3** 选设备后按 **A**。有多个管理员时用实际标识替换 `admin-pc`。
+
+**Windows 网页管理可选。** 核对服务器的 CA 摘要，一致且信任时输入 `TRUST`。默认在管理员电脑上打开 [控制台](https://10.240.61.1:12443/)，使用浏览器证书登录，再用同一浏览器打开[审批页](https://10.240.61.1:12445/)。账号为 `admin`，密码由本站随机生成。只在私密的服务器终端用 `sudo cat /opt/easytier-control/data/admin-login.txt` 查看。只用 SSH 管理可跳过证书导入。
 
 从 Git 项目部署时，可直接创建只有 `PUBLIC_HOST` 的 `server.conf`，再运行 `sudo bash install.sh`。保留原菜单入口 `sudo bash install.sh menu`。本地构建服务器 ZIP 可执行 `python3 -I -B tools/package.py --server-only`，默认不会加入工作目录里的配置。
 
@@ -33,7 +50,7 @@
 EasyTier Control · 本机管理
   1  业务网节点
   2  管理网节点
-  3  服务器管理台（审批、设备、安装包）
+  3  服务器管理台（客户端显示入网帮助）
   4  查看运行状态
   5  重启本机服务
   6  检查更新并升级
@@ -42,9 +59,11 @@ EasyTier Control · 本机管理
   0  退出
 ```
 
-第 **3** 项仅在已安装管理台的 Ubuntu 服务器显示。普通电脑通常选 **1** 看对端业务 IP 和通信路径。选 **2** 查看当前管理连接。节点列表只显示本机可见的节点，完整登记记录由服务器管理台提供。
+普通电脑选 **1** 看业务 IP 和通信路径，选 **2** 查看管理连接。第 **3** 项在服务器上进入审批与设备管理，在客户端上打开入网帮助。Windows 管理员电脑也属于客户端。
 
-**已有安装第一次启用菜单升级**，在每台机器上解压新版公开包，进入 `EasyTier-Server` 目录。Ubuntu 运行 `sudo bash install.sh register-cli`，Windows 在 PowerShell 运行 `.\app\install.cmd register-cli`。随后重新打开终端，启动 `etctl` 菜单并按 **6**。仅注册命令不会切换版本或重启服务。此后可以删除解压目录，直接通过菜单维护。详见[命令补全与修复](docs/deploy.md#系统命令)。
+节点表中 `Local` 是本机，`p2p` 表示直连，`relay` 表示经中继。云端业务中继不创建业务虚拟网卡，IP 一栏可以为空。只看这一行无法判断远端电脑是否获批。可在服务器用 `sudo etctl devices` 核对登记、授权与分配地址。
+
+**只修复菜单或命令补全**，在每台机器上解压新版服务器包，进入 `EasyTier-Server` 目录。Ubuntu 运行 `sudo bash install.sh register-cli`，Windows 在 PowerShell 运行 `.\app\install.cmd register-cli`。重新打开终端。仅注册命令不会升级常驻服务或重启。详见[命令补全与修复](docs/deploy.md#系统命令)。
 
 ## 安装后的系统命令
 
@@ -59,7 +78,7 @@ EasyTier Control · 本机管理
 
 Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状态。`install.cmd doctor` 可在新版包中运行。若提示缺少命令工具，请先执行上面的 `register-cli`。不带业务 IP 的中继不计入其他业务终端。
 
-- Windows 支持 `etctl start` 和 `etctl stop`。两端都支持 `etctl restart`，Ubuntu 前面加 `sudo`。
+- 两端都支持 `etctl start`、`etctl stop` 和 `etctl restart`，Ubuntu 前面加 `sudo`。停止和重启会断开本机双网，请保留独立登录通道。
 - `install.cmd -Help` 查看双网安装参数。独立单网模式参考 [Windows 独立模式](vendor/easytier/windows/README.md)。
 - 已授权的 Windows 本机任务可使用 [Dot 只读诊断技能](skills/easytier-status/SKILL.md)，项目不会自动授予设备访问权限。
 
@@ -69,11 +88,13 @@ Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状
 
 | 在服务器上执行 | 用途 |
 |---|---|
-| `sudo bash install.sh queue` | 查通用包的待审批申请、设备标识与核对码 |
-| `sudo bash install.sh queue --all` | 查审批结果和同步进度 |
-| `sudo bash install.sh devices` | 查管理员和普通设备的管理连接、业务授权、实际地址与中继可见性 |
+| `sudo etctl queue` | 查通用包的待审批申请、设备标识与核对码 |
+| `sudo etctl queue --all` | 查审批结果和同步进度 |
+| `sudo etctl devices` | 查管理员和普通设备的管理连接、业务授权、分配地址与中继可见性 |
+| `sudo etctl issue admin-backup --admin` | 为另一台管理员电脑签发独立身份和专属包 |
+| `sudo etctl approve admin-pc --ip 10.240.62.40` | 允许已登记设备进入业务网并指定地址，省略 `--ip` 让中台分配 |
 | `sudo etctl packages` | 检查并修复两类安装包，列出有效管理员包及普通成员包 |
-| `sudo bash install.sh join-package` | 校验通用包并打印本机路径和 SHA-256 |
+| `sudo etctl join-package` | 校验通用包并打印本机路径和 SHA-256 |
 
 使用专属 `client.conf` 的管理员不经过待审批队列。在管理台按 **3** 进入「设备与业务网」，选中设备后按 **A** 授权或指定业务 IP。使用通用包的新设备在 **1**「待审批」中核对并批准。
 
@@ -95,7 +116,7 @@ Windows 上，`etctl doctor` 检查双网连接，`etctl status` 查看本机状
 
 ![双网架构，业务流量直连，管理网连接云端](docs/figures/topology.svg)
 
-图中的网段和端口用于实验，部署前要排除与现场路由冲突。管理实例和业务实例在同一台设备上分别运行，管理电脑关机不影响其他设备正常接入。
+图中的网段和端口是安装默认值，部署前要排除与现场路由冲突。管理实例和业务实例在同一台设备上分别运行，管理电脑关机不影响其他设备正常接入。
 
 ## 设计思路
 
@@ -155,9 +176,22 @@ py -3 -I -B .\release.py test
 
 ## 版本选择与回退
 
-如果在网页修改了控制台 `admin` 密码，请在云端执行 `sudo bash install.sh sync-admin` 同步服务端凭据。首次安装无需执行。
+如果在网页修改了控制台 `admin` 密码，请在云端执行 `sudo etctl sync-admin` 同步服务端凭据。首次安装无需执行。
 
-**按需检查，每台设备独立升级。** 菜单第 **6** 项分别检查 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方核心](https://github.com/EasyTier/EasyTier/releases/latest) 的正式版。无需登录 GitHub，不会自动更新其他设备。建议先升级服务器并验证，再分批升级客户端。保留独立的 SSH 或云控制台连接。
+### 用本地包升级
+
+**私有仓库优先用已核验的本地包。** 先备份站点并保留独立的 SSH 或云控制台连接。将新版通用服务器 ZIP 解压到新目录，进入 `EasyTier-Server`。不必填写新模板，也不用重新申请身份。先升级服务器并核对两张网的节点，再逐台升级客户端。
+
+| 升级哪台机器 | 在这台机器上执行 |
+|---|---|
+| Ubuntu 服务器或 Ubuntu 客户端 | `sudo bash install.sh update` |
+| Windows 客户端 | `.\app\install.cmd update` |
+
+这两条命令使用包内的控制程序，优先获取官方稳定核心，失败时尝试随附 v2.7.2。需要明确使用随附核心时，Ubuntu 追加 `--offline`，Windows 追加 `-Offline`。安装包旧于本机控制程序或维护工具时会停止，正式回退请用菜单 **7**。升级会短暂重启服务。
+
+### 在线检查与回退
+
+菜单 **6** 匿名查询 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方核心](https://github.com/EasyTier/EasyTier/releases/latest) 的正式版。仅当两个正式版都可匿名读取时，才可从菜单升级。项目私有或没有可见版本时可能显示 404，原服务保持不变。无需向普通设备分发 GitHub 令牌。
 
 | 操作 | Ubuntu 服务器或客户端 | Windows 客户端 |
 |---|---|---|

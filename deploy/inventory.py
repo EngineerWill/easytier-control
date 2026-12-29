@@ -1,13 +1,12 @@
 """Read-only device inventory for server operators. No configuration or keys in output."""
 
 import http.client
-import ipaddress
 import subprocess
 import uuid
 from pathlib import Path
 
 from agent import credentials, tool
-from authority import Web
+from authority import Web, machine_id, peer_ipv4, reported_ipv4
 from config import LOOPBACK, Problem, device_name, read
 from renewal import Retry
 
@@ -23,25 +22,6 @@ _ERRORS = (
     AttributeError,
     OverflowError,
 )
-
-
-def _ipv4(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        addr = ipaddress.IPv4Interface(value).ip
-    except ValueError:
-        return None
-    return None if addr.is_unspecified else str(addr)
-
-
-def _machine_id(row):
-    # The embedded Web API may represent a UUID by four big-endian words.
-    value = (row.get("info") or {}).get("machine_id")
-    if isinstance(value, dict):
-        raw = b"".join(value.get(f"part{i}", 0).to_bytes(4, "big") for i in range(1, 5))
-        return str(uuid.UUID(bytes=raw))
-    return str(uuid.UUID(value)) if value else None
 
 
 def _rows(values):
@@ -60,7 +40,9 @@ def _web_status(data, warnings):
         return machines, members
     try:
         rows = _rows(web.api("GET", "machines")["machines"])
-        machines = {_machine_id(row) for row in rows}
+        machines = {machine_id(row) for row in rows}
+        if None in machines:
+            warnings.append("已跳过无法识别的控制台设备标识。")
     except _ERRORS:
         warnings.append("无法读取控制台设备登记列表。")
     try:
@@ -68,7 +50,7 @@ def _web_status(data, warnings):
         rows = _rows(web.api("GET", f"networks/{network_id}/members")["members"])
         members = {
             str(uuid.UUID(row["device_id"])): (
-                _ipv4(row.get("virtual_ipv4")) or _ipv4(row.get("allocated_ipv4"))
+                reported_ipv4(row.get("virtual_ipv4")) or reported_ipv4(row.get("allocated_ipv4"))
             )
             for row in rows
         }
@@ -85,7 +67,10 @@ def snapshot(home: Path):
     try:
         groups = _rows(credentials(home / "bin", "peers")["credentials"])
         connected = {
-            (group["credential_id"], _ipv4(peer.get("ipv4")) or _ipv4(peer.get("cidr")))
+            (
+                group["credential_id"],
+                peer_ipv4(peer),
+            )
             for group in groups
             for peer in _rows(group.get("peers", []))
         }
@@ -94,7 +79,7 @@ def snapshot(home: Path):
         warnings.append("管理网节点查询失败，管理在线状态未知。")
     try:
         rows = _rows(tool(home / "bin", LOOPBACK["BIZ"], "peer"))
-        addresses = {_ipv4(row.get("ipv4")) or _ipv4(row.get("cidr")) for row in rows}
+        addresses = {peer_ipv4(row) for row in rows}
     except _ERRORS:
         addresses = None
         warnings.append("业务网节点查询失败，业务在线状态未知。")
@@ -107,7 +92,7 @@ def snapshot(home: Path):
             auth = read(path.parent / "authority.json")
             name = device_name(identity["name"])
             uid = str(uuid.UUID(identity["id"]))
-            ip = _ipv4(identity["ip"])
+            ip = reported_ipv4(identity["ip"])
             if not ip or name != path.parent.name or not isinstance(auth["enabled"], bool):
                 raise ValueError("incomplete identity")
             grants = (auth["active"], auth.get("pending"), auth.get("retiring"))
@@ -115,6 +100,9 @@ def snapshot(home: Path):
             if connected is not None:
                 online = any((grant, ip) in connected for grant in grants if grant)
             business_ip = members.get(uid) if members is not None else None
+            registered = None
+            if machines is not None and (uid in machines or None not in machines):
+                registered = uid in machines
             devices.append(
                 dict(
                     name=name,
@@ -122,7 +110,7 @@ def snapshot(home: Path):
                     ip=ip,
                     enabled=auth["enabled"],
                     online=online,
-                    registered=None if machines is None else uid in machines,
+                    registered=registered,
                     member=None if members is None else uid in members,
                     business_ip=business_ip,
                     business_online=(

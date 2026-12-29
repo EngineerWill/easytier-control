@@ -8,16 +8,13 @@ import sys
 from pathlib import Path
 
 from authority import Web
-from config import DESK_PORT, Problem, read
+from config import DESK_PORT, H11_SHA256, Problem, read
 
 APP = Path(__file__).resolve().parent
 H11 = APP / "h11.whl"
 if not H11.exists():
     H11 = APP.parent / "vendor" / "h11" / "h11-0.16.0-py3-none-any.whl"
-if (
-    hashlib.sha256(H11.read_bytes()).hexdigest()
-    != "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
-):
+if hashlib.sha256(H11.read_bytes()).hexdigest() != H11_SHA256:
     raise Problem("审批页依赖校验失败。")
 sys.path.insert(0, str(H11))
 import h11

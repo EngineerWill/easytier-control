@@ -1,13 +1,18 @@
 """Deterministic renewal tests; no real time, networks or host credentials."""
 
+import base64
+import io
+import json
 import secrets
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "lab"), str(root / "deploy")]
+import agent as supervisor  # noqa: E402
 from renewal import (  # noqa: E402
     DAY,
     RETRIES,
@@ -49,7 +54,7 @@ class GrantTests(unittest.TestCase):
 
     def cli(self, command, *args):
         if command == "generate":
-            options = dict(zip(args[::2], args[1::2]))
+            options = dict(zip(args[::2], args[1::2], strict=True))
             key = options["--credential-id"]
             self.assertEqual(options["--reusable"], "false")
             return self.keys.setdefault(
@@ -124,7 +129,10 @@ class GrantTests(unittest.TestCase):
                 self.now += delay
                 return event.is_set()
 
-        self.assertEqual(self.agent.run(SimulatedStop()), "stopped")
+        # Keep real writes and atomic replaces. The simulated calendar does not
+        # require waiting on hundreds of physical disk flushes in WSL.
+        with patch("config.os.fsync"):
+            self.assertEqual(self.agent.run(SimulatedStop()), "stopped")
         self.assertEqual(activation_dates, [start + 305 * DAY, start + 610 * DAY])
         self.assertEqual(list(self.keys), [self.agent.current.credential_id])
 
@@ -164,6 +172,50 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(self.online, "initial")
         self.reload()
         self.assertEqual(self.agent.tick(), "renewed")
+
+    def test_interrupted_renewal_response_keeps_running_with_the_old_identity(self):
+        self.now += 306 * DAY
+        runtime = supervisor.Runtime.__new__(supervisor.Runtime)
+        runtime.ip = "10.100.0.1"
+        runtime.cfg = {"RENEW_PORT": 19443}
+        runtime.tls = MagicMock()
+        link = runtime.tls.wrap_socket.return_value.__enter__.return_value
+        self.agent.request = runtime.exchange
+        with patch.object(supervisor.socket, "create_connection"):
+            for data in (
+                b'{"state":"offered"',
+                b'{"state":"offered","grant":{}}\n',
+                b'{"state":"other"}\n',
+                b'{"state":"confirmed"}\n',
+                b"[]\n",
+                b"{}\n",
+            ):
+                with self.subTest(data=data):
+                    link.makefile.return_value = io.BytesIO(data)
+                    self.assertEqual(self.agent.tick(), "retry")
+                    self.assertEqual(self.agent.state["phase"], "active")
+                    self.assertEqual(self.agent.current, self.ephemeral)
+                    self.assertEqual(self.activation_count, 0)
+                    self.now = self.agent.state["next"]
+            link.makefile.return_value = io.BytesIO(b'{"state":"denied"}\n')
+            self.assertEqual(self.agent.tick(), "manual")
+
+    def test_renewal_transport_accepts_matching_complete_replies_only(self):
+        grant = dict(
+            credential_id="rotate-" + "a" * 32,
+            credential_secret=base64.b64encode(b"a" * 32).decode(),
+            expiry_unix=self.now + VALIDITY,
+        )
+        for action, reply in (
+            ("check", {"state": "offered", "grant": grant}),
+            ("check", {"state": "unchanged"}),
+            ("confirm", {"state": "confirmed"}),
+            ("abort", {"state": "cancelled"}),
+        ):
+            raw = json.dumps(reply).encode()
+            self.assertEqual(supervisor._renewal_reply(action, raw + b"\n"), reply)
+            with self.assertRaises(Retry):
+                supervisor._renewal_reply(action, raw)
 
     def test_offline_past_expiry_requires_manual_enrollment(self):
         self.now += VALIDITY

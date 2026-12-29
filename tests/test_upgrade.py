@@ -9,8 +9,10 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "lab"), str(ROOT)]
@@ -52,7 +54,7 @@ class UpgradeTests(unittest.TestCase):
         self.http.start()
         self.addCleanup(self.http.stop)
 
-    def make_zip(self, extra=None, version=None, template="PUBLIC_HOST=\n"):
+    def make_zip(self, extra=None, version=None, template="PUBLIC_HOST=\n", omit=None, empty=None):
         b = io.BytesIO()
         files = {
             u.CONTROL + f: b"test"
@@ -60,10 +62,10 @@ class UpgradeTests(unittest.TestCase):
                 *u.RUN_FILES,
                 *u.WIN_FILES,
                 *u.LINUX_FILES,
-                "tools/package.py",
-                "deploy/admin_packages.py",
-                "deploy/etctl.py",
-                "deploy/admission.py",
+                *u.SERVER_FILES,
+                "install.cmd",
+                "install.ps1",
+                "install.sh",
             )
         }
         files["EasyTier-Server/install.sh"] = b"test"
@@ -71,7 +73,8 @@ class UpgradeTests(unittest.TestCase):
         files[u.CONTROL + "VERSION"] = (version or self.installer).encode()
         with zipfile.ZipFile(b, "w") as z:
             for name, data in files.items():
-                z.writestr(name, data)
+                if name != omit:
+                    z.writestr(name, b"" if name == empty else data)
             if extra is not None:
                 z.writestr(extra, b"not an installer")
         return b.getvalue()
@@ -163,6 +166,35 @@ class UpgradeTests(unittest.TestCase):
             child.assert_not_called()
             self.assertEqual(config.read(self.home / "version.json"), self.state)
 
+    def test_private_repository_suggests_local_update_without_requesting_credentials(self):
+        error = HTTPError(u.API, 404, "not found", {}, None)
+        with (
+            patch.object(release, "request", side_effect=error) as request,
+            patch.object(u.subprocess, "run") as child,
+            self.assertRaisesRegex(config.Problem, "404.*私有.*安装包.*update"),
+        ):
+            u.run(self.home, "windows", prompt=Mock(side_effect=AssertionError("no prompts")))
+        request.assert_called_once_with(u.API)
+        child.assert_not_called()
+        self.assertEqual(config.read(self.home / "version.json"), self.state)
+
+    def test_incomplete_http_response_leaves_no_staging_directory(self):
+        with (
+            patch.object(release, "request", side_effect=IncompleteRead(b"partial")),
+            self.assertRaises(config.Problem),
+        ):
+            u.run(self.home, "linux", check_only=True)
+        with (
+            patch.object(u, "latest_control", return_value=self.control),
+            patch.object(release, "latest", return_value=self.pkg),
+            patch.object(release, "request", side_effect=IncompleteRead(b"partial")),
+            patch.object(u.subprocess, "run") as child,
+            self.assertRaises(config.Problem),
+        ):
+            u.run(self.home, "linux", prompt=lambda q: "UPDATE")
+        child.assert_not_called()
+        self.assertEqual([p.name for p in self.home.iterdir()], ["version.json"])
+
     def test_no_traversal_mixed_credentials_or_special_files(self):
         link = zipfile.ZipInfo(u.CONTROL + "link")
         link.external_attr = 0o120777 << 16
@@ -177,6 +209,12 @@ class UpgradeTests(unittest.TestCase):
             u.CONTROL + "join.json",
             u.CONTROL + "CLIENT.CONF",
             u.CONTROL + "browser.p12",
+            u.CONTROL + "admin-login.txt",
+            u.CONTROL + "admin/password.txt",
+            u.CONTROL + "EasyTier-Join.zip",
+            u.CONTROL + "exports/EASYTIER-ADMIN-PC.ZIP",
+            u.CONTROL + "control.db-wal",
+            u.CONTROL + ".env.local",
             link,
         ):
             # Windows normalizes separators when constructing ZipInfo, so preserve
@@ -203,6 +241,22 @@ class UpgradeTests(unittest.TestCase):
                 self.assertRaises(config.Problem),
                 tempfile.TemporaryDirectory(dir=self.home) as t,
                 patch.object(release, "request", return_value=io.BytesIO(blob)),
+            ):
+                u.download_control(self.asset(blob), Path(t))
+
+    def test_incomplete_server_bundle_is_rejected_before_extraction(self):
+        for case in (
+            {"omit": "EasyTier-Server/server.conf"},
+            {"omit": u.CONTROL + "deploy/desk/desk.js"},
+            {"omit": u.CONTROL + "install.cmd"},
+            {"empty": u.CONTROL + u.ENTRY},
+        ):
+            blob = self.make_zip(**case)
+            with (
+                self.subTest(**case),
+                tempfile.TemporaryDirectory(dir=self.home) as t,
+                patch.object(release, "request", return_value=io.BytesIO(blob)),
+                self.assertRaisesRegex(config.Problem, "缺少"),
             ):
                 u.download_control(self.asset(blob), Path(t))
 
@@ -263,7 +317,7 @@ class UpgradeTests(unittest.TestCase):
                 capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("平行部署", result.stdout.decode("utf-8"))
+            self.assertIn("双网部署", result.stdout.decode("utf-8"))
             self.assertIn("check-update", result.stdout.decode("utf-8"))
 
     def test_previous_cannot_escape_backup_folder(self):

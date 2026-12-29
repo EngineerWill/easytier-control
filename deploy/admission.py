@@ -1,6 +1,7 @@
 """Server side of the private-network onboarding protocol. No public listener."""
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -17,7 +18,7 @@ import zipfile
 from collections import deque
 from pathlib import Path
 
-from authority import Web, enroll, grant_lock
+from authority import ISSUE_JOURNAL, Web, enroll, grant_lock, recover_enrollment
 from config import (
     DESK_PORT,
     JOIN_PORT,
@@ -125,21 +126,40 @@ class Applications:
     def now(self):
         return int(self.clock())
 
+    def _check_archive_path(self):
+        # Windows TEMP can use an 8.3 alias. Compare canonical paths while still
+        # rejecting a redirected downloads/ directory, even after publication.
+        if (
+            self.home.is_symlink()
+            or self.archive.parent.is_symlink()
+            or self.archive.parent.resolve() != self.home.resolve() / "downloads"
+            or self.archive.is_symlink()
+        ):
+            raise Problem("通用安装包路径含链接，已停止。")
+
     def download(self):
+        """Check the bytes on the same file handle the browser will receive."""
         with self.lock:
             if self.intake_paused():
                 raise Problem("接入凭据正在恢复，请稍后重试。")
-            if read(self.shared)["expires"] <= self.now():
+            profile = read(self.shared)
+            if profile["expires"] <= self.now():
                 raise Problem("通用接入凭据已过期，请先更换接入凭据。")
-            return self.archive.open("rb")
+            self._check_archive_path()
+            package = self.archive.open("rb")
+            try:
+                if _stream_hash(package).hexdigest() != profile["sha256"]:
+                    raise Problem("通用安装包校验失败，请在服务器执行 sudo etctl packages。")
+                package.seek(0)
+                return package
+            except BaseException:
+                package.close()
+                raise
 
     def verified_package(self):
         """Return the already published path only if it matches the active credentials."""
-        with self.lock, self.download() as package:
-            checksum = _stream_hash(package)
-            if checksum.hexdigest() != read(self.shared)["sha256"]:
-                raise Problem("通用安装包校验失败，请检查服务状态。")
-            return {"path": str(self.archive), "sha256": checksum.hexdigest()}
+        with self.lock, self.download():
+            return {"path": str(self.archive), "sha256": read(self.shared)["sha256"]}
 
     def _save_checksum(self, digest):
         path = self.archive.with_suffix(".zip.sha256")
@@ -231,15 +251,7 @@ class Applications:
             }
             base = self.home / "app" / "join-base.zip"
             self.archive.parent.mkdir(mode=0o700, exist_ok=True)
-            # A Windows runner's TEMP may use an 8.3 alias. Compare against the
-            # canonical installation root while still rejecting a redirected downloads/.
-            if (
-                self.home.is_symlink()
-                or self.archive.parent.is_symlink()
-                or self.archive.parent.resolve() != self.home.resolve() / "downloads"
-                or self.archive.is_symlink()
-            ):
-                raise Problem("通用安装包路径含链接，已停止。")
+            self._check_archive_path()
             with base.open("rb") as src:
                 build = _stream_hash(src)
             text = json.dumps(profile, sort_keys=True)
@@ -382,9 +394,12 @@ class Applications:
                 if body["action"] == "ack":
                     raise Problem("尚未领取")
                 with grant_lock(self.data):
-                    bundle = enroll(self.data, self.cli, req["name"], automatic=True)
-                req.update(state="offered", bundle=bundle, updated=now)
-                save(path, req)
+                    bundle = enroll(self.data, self.cli, req["name"], request_id=rid)
+                    req.update(state="offered", bundle=bundle, updated=now)
+                    try:
+                        save(path, req)
+                    finally:
+                        recover_enrollment(self.data, self.cli)
             if body["action"] == "ack":
                 req.pop("bundle", None)
                 req.update(state="received", updated=now)
@@ -459,6 +474,9 @@ class Applications:
         """Grant business membership only after receipt and a separate authenticated management connection."""
         with self.lock:
             now = self.now()
+            if (self.data / ISSUE_JOURNAL).exists():
+                with grant_lock(self.data):
+                    recover_enrollment(self.data, self.cli)
             if self.intake_paused() and now >= self.next_repair:
                 try:
                     self.init_package()
@@ -483,17 +501,16 @@ class Applications:
                 try:
                     device = self.data / "devices" / req["name"]
                     auth = Authority(self.cli, device / "authority.json")
-                    if not auth.record.enabled:
-                        req.pop("bundle", None)
-                        req.update(state="rejected", updated=now)
-                        save(path, req)
-                        continue
-                    if not auth.connected(auth.record.active):
-                        if state == "offered" and req["expires"] <= now:
+                    disabled = auth.record.enabled is not True
+                    if disabled or not auth.connected(auth.record.active):
+                        expired = state == "offered" and req["expires"] <= now
+                        if disabled or expired:
+                            # disable() persists the local denial before contacting the core.
+                            # A prior failed revoke must finish before closing the request.
                             with grant_lock(self.data):
-                                auth.disable()
+                                Authority(self.cli, auth.path).disable()
                             req.pop("bundle", None)
-                            req.update(state="expired", updated=now)
+                            req.update(state="expired" if expired else "rejected", updated=now)
                             save(path, req)
                         elif state == "received" and now - req["updated"] > 1800:
                             req.update(state="review", updated=now)
@@ -514,6 +531,9 @@ class Applications:
                 except (
                     OSError,
                     ValueError,
+                    KeyError,
+                    TypeError,
+                    http.client.HTTPException,
                     RuntimeError,
                     Problem,
                     Retry,

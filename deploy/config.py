@@ -35,6 +35,7 @@ SHARED_DAYS = 30
 PENDING_SECONDS = 15 * 60
 PORT_KEYS = tuple("MGMT_PORT BUSINESS_PORT HTTPS_PORT CONFIG_PORT RENEW_PORT CLIENT_PORT".split())
 VERSION = "et-control-1"
+H11_SHA256 = "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
 
 
 class Problem(Exception):
@@ -139,16 +140,20 @@ def check_host(host):
                 for p in host.split(".")
             )
         ):
-            raise Problem("需要实际服务器 IPv4 或域名，不含协议和端口。")
+            raise Problem("需要实际服务器 IPv4 或域名，不含协议和端口。") from None
     return host
 
 
 def routing(v):
     check_host(v["PUBLIC_HOST"])
-    try:
-        nets = [ipaddress.IPv4Network(v[k]) for k in ("MGMT_CIDR", "BUSINESS_CIDR")]
-    except ValueError:
-        raise Problem("请填写有效的 IPv4 网络地址和前缀。") from None
+    nets = []
+    for field in ("MGMT_CIDR", "BUSINESS_CIDR"):
+        try:
+            net = ipaddress.IPv4Network(v[field])
+        except (TypeError, ValueError):
+            raise Problem(f"{field} 请填写 IPv4 网段起始地址和前缀，例如 10.88.20.0/24。") from None
+        nets.append(net)
+        v[field] = str(net)
     private = [ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
     if any(
         not any(n.subnet_of(p) for p in private) or n.prefixlen not in range(16, 30) for n in nets
@@ -229,7 +234,7 @@ def decode_enrollment(d):
             raise Problem("设备 ID 无效")
         lease = obj["grant"]
         if (
-            not isinstance(lease["expiry_unix"], int)
+            type(lease["expiry_unix"]) is not int
             or len(base64.b64decode(lease["credential_secret"], validate=True)) != 32
         ):
             raise Problem("设备凭据无效")

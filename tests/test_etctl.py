@@ -95,6 +95,10 @@ class AdminCommandTests(TestCase):
                 self.assertEqual(err, "")
         out, _ = self.cli("queue", "--all", "--search", "1122 3344", "--json")
         self.assertEqual(json.loads(out)["rows"], [self.history])
+        out, _ = self.cli("queue", "--all")
+        self.assertIn("已完成入网", out)
+        self.assertNotIn("已授权业务网", out)
+        self.assertIn("sudo etctl devices", out)
         self.queue["paused"] = True
         out, _ = self.cli("queue", "--search", "absent")
         self.assertIn("暂停", out)

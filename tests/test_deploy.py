@@ -86,10 +86,10 @@ class DeployTests(TestCase):
                 keep_baseline=lambda _: None,
             )
         )
-        self.fail = False
+        self.fail_start = False
 
         def start():
-            if self.fail and (self.home / "bin" / "version").read_text() == self.pkg.tag:
+            if self.fail_start and (self.home / "bin" / "version").read_text() == self.pkg.tag:
                 config.write(self.home / "data" / "control.db", "failed-new-schema")
                 raise Problem("failed new version")
             self.up = True
@@ -112,6 +112,39 @@ class DeployTests(TestCase):
         self.assertEqual(v["ADMIN_DEVICES"], ["admin-pc"])
         self.assertEqual(v["DEVICES"], [])
         self.assertNotIn(11010, [v[k] for k in config.PORT_KEYS])
+
+    def test_core_version_identifies_full_numeric_tag_with_official_build_suffix(self):
+        for version in ("2.7.2", "2.7.2-2d5d1c9e-20261223", "v2.7.2"):
+            self.assertTrue(setup.core_version_matches("easytier-core " + version, "v2.7.2"))
+        for output in ("", "easytier-core 12.7.2", "easytier-core 2.7.20", "other 2.7.2"):
+            self.assertFalse(setup.core_version_matches(output, "v2.7.2"))
+
+    def test_business_status_distinguishes_local_address_peer_and_relay(self):
+        rows = [
+            {"cost": "Local", "cidr": "10.240.62.2/24"},
+            {"cost": "p2p", "ipv4": ""},
+            {"cost": "p2p", "ipv4": "10.240.62.1/24"},
+            {"cost": "relay", "ipv4": "0.0.0.0"},
+            # The CLI may briefly retain old peer rows after a core restart.
+            {"cost": "relay", "ipv4": "10.240.62.2"},
+            {"cost": "p2p", "cidr": "10.240.62.1"},
+        ]
+        with patch.object(setup, "tool", return_value=rows), patch("builtins.print") as log:
+            setup.show_business_status({"admin": True, "name": "admin-pc"})
+        log.assert_called_once_with("本机业务 IP 10.240.62.2，其他有业务 IP 的设备 1 台。")
+
+    def test_pending_administrator_gets_help_without_suggesting_approval_to_members(self):
+        for admin in (False, True):
+            for rows in ([{"cost": "Local"}], None, {"error": "unavailable"}):
+                with (
+                    self.subTest(admin=admin, rows=rows),
+                    patch.object(setup, "tool", return_value=rows),
+                    patch("builtins.print") as log,
+                ):
+                    setup.show_business_status({"admin": admin, "name": "desk"})
+                    output = str(log.call_args_list)
+                    self.assertIn("sudo etctl devices", output)
+                    self.assertEqual("sudo etctl approve desk" in output, admin)
 
     def test_minimal_server_matches_full_template(self):
         short = "PUBLIC_HOST=198.18.0.1\n"
@@ -220,7 +253,7 @@ class DeployTests(TestCase):
         self.assertEqual({"id": "keep"}, config.read(receipt))
 
     def test_first_install_failure_undoes_registration(self):
-        self.fail = True
+        self.fail_start = True
         with self.assertRaises(Problem):
             self.install(self.pkg.tag)
         self.assertFalse(self.svc)
@@ -230,7 +263,7 @@ class DeployTests(TestCase):
 
     def test_upgrade_rollback_preserves_sqlite(self):
         self.install("v2.7.2")
-        self.fail = True
+        self.fail_start = True
         with self.assertRaises(Problem):
             self.install(self.pkg.tag, True)
         self.assertTrue(self.up)
@@ -240,7 +273,7 @@ class DeployTests(TestCase):
     def test_stopped_service_is_restored_on_error(self):
         self.install("v2.7.2")
         self.up = False
-        self.fail = True
+        self.fail_start = True
         with self.assertRaises(Problem):
             self.install(self.pkg.tag, True)
         self.assertFalse(self.up)
@@ -259,6 +292,31 @@ class DeployTests(TestCase):
         with self.assertRaises(Problem):
             setup.guarded_move(bad, self.home / "outside")
         self.assertTrue(bad.exists())
+
+    def test_staging_failure_never_leaves_uninstalled_programs_or_stops_existing_service(self):
+        self.install("v2.7.2")
+        backups = self.home / "backups"
+        prior = set(backups.iterdir())
+        with (
+            patch.object(setup, "write_portal", side_effect=OSError("disk full")),
+            patch.object(platform_ops, "stop") as stop,
+            self.assertRaises(OSError),
+        ):
+            self.install("v2.9.0", True)
+        stop.assert_not_called()
+        self.assertTrue(self.up)
+        self.assertEqual(set(backups.iterdir()), prior)
+
+    def test_backup_location_failure_leaves_service_registered(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "server"})
+        with (
+            patch.object(Path, "mkdir", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            setup.manage(SimpleNamespace(action="uninstall", yes=True))
+        self.assertTrue(self.svc and self.up)
+        self.assertTrue((self.home / "data/control.db").is_file())
 
     def do_rollback(self, reply="ROLLBACK"):
         with (
@@ -302,7 +360,7 @@ class DeployTests(TestCase):
     def test_failed_manual_rollback_restores_newer_service(self):
         self.install(self.pkg.tag)
         self.install("v10.0.0", True)
-        self.fail = True
+        self.fail_start = True
         with self.assertRaises(Problem):
             self.do_rollback()
         self.assertEqual(config.read(self.home / "version.json")["version"], "v10.0.0")
@@ -333,6 +391,76 @@ class DeployTests(TestCase):
         backups = list((self.home / "backups").glob("uninstalled-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual((backups[0] / "data/control.db").read_text(), "source")
+
+    def test_uninstall_archives_only_the_verified_join_package(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "server"})
+        archive = self.home / "downloads/EasyTier-Join.zip"
+        checksum = archive.with_suffix(".zip.sha256")
+        config.write(archive, "site-specific intake grant")
+        digest = setup.upgrade.digest(archive)
+        config.save(self.home / "data/bootstrap.json", {"sha256": digest})
+        config.write(checksum, f"{digest}  {archive.name}\n")
+        other = archive.with_name("my-files.zip")
+        config.write(other, "unrelated")
+        with patch.object(setup, "sync_commands"):
+            setup.manage(SimpleNamespace(action="uninstall", yes=True))
+        (backup,) = (self.home / "backups").glob("uninstalled-*")
+        for item in (archive, checksum):
+            self.assertFalse(item.exists())
+            self.assertTrue((backup / "downloads" / item.name).is_file())
+        self.assertEqual(other.read_text(), "unrelated")
+
+    def test_uninstall_keeps_foreign_file_and_warns(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "server"})
+        archive = self.home / "downloads/EasyTier-Join.zip"
+        config.write(archive, "foreign")
+        config.save(self.home / "data/bootstrap.json", {"sha256": "f" * 64})
+        with patch.object(setup, "sync_commands"), patch("builtins.print") as log:
+            setup.manage(SimpleNamespace(action="uninstall", yes=True))
+        self.assertIn(archive.name, str(log.call_args_list))
+        self.assertEqual(archive.read_text(), "foreign")
+
+    def test_firewall_cleanup_failure_still_preserves_a_complete_uninstall_backup(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "server"})
+        with (
+            patch.object(setup, "WIN", False),
+            patch.object(setup, "firewall", create=True) as firewall,
+            patch.object(setup, "sync_commands"),
+            self.assertRaisesRegex(Problem, "备份已保存.*nftables"),
+        ):
+            firewall.apply.side_effect = Problem("foreign table")
+            setup.manage(SimpleNamespace(action="uninstall", yes=True))
+        self.assertFalse(self.svc)
+        (backup,) = (self.home / "backups").glob("uninstalled-*")
+        for item in ("app", "data", "bin", "version.json"):
+            self.assertTrue((backup / item).exists())
+        self.assertEqual((backup / "data/control.db").read_text(), "source")
+
+    def test_local_update_rejects_older_controller_before_touching_service(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "client"})
+        for filename in ("version.json", "app/maintenance/VERSION"):
+            with self.subTest(filename=filename), patch.object(setup, "install") as install:
+                meta = config.read(self.home / "version.json")
+                meta["control"] = "v99.1.0" if filename == "version.json" else None
+                config.save(self.home / "version.json", meta)
+                if filename != "version.json":
+                    config.write(self.home / filename, "v99.1.0")
+                with self.assertRaisesRegex(Problem, "旧|低于"):
+                    setup.manage(SimpleNamespace(action="update", offline=True))
+                install.assert_not_called()
+                self.assertTrue(self.up)
+
+    def test_legacy_install_without_controller_version_can_update(self):
+        self.install("v2.7.2")
+        config.save(self.home / "data/settings.json", {"role": "client"})
+        config.save(self.home / "version.json", {"role": "client", "version": "v2.7.2"})
+        with patch.object(setup, "install") as installer:
+            setup.manage(SimpleNamespace(action="update", offline=True))
+        installer.assert_called_once_with("client", None, True, True)
 
     def test_upgrade_checks_new_listeners_before_stopping_the_server(self):
         self.install("v2.7.2")

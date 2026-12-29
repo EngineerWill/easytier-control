@@ -7,6 +7,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import secrets
 import ssl
 import subprocess
@@ -23,11 +24,14 @@ from config import (
     device_name,
     encode,
     fingerprint,
+    pool,
     read,
     save,
     write,
 )
-from renewal import Authority, Record, issue
+from renewal import Authority, Record, Retry, issue
+
+ISSUE_JOURNAL = "issue-change.json"
 
 
 @contextlib.contextmanager
@@ -190,6 +194,36 @@ def init_client(data, obj):
     )
 
 
+def reported_ipv4(value):
+    """The Web API and CLI can return a plain address, a CIDR, or no address."""
+    if not isinstance(value, str):
+        return None
+    try:
+        addr = ipaddress.IPv4Interface(value).ip
+    except ValueError:
+        return None
+    return None if addr.is_unspecified else str(addr)
+
+
+def peer_ipv4(row):
+    return reported_ipv4(row.get("ipv4")) or reported_ipv4(row.get("cidr"))
+
+
+def machine_id(row):
+    """Ignore a malformed row without hiding valid devices later in the Web response."""
+    try:
+        value = (row.get("info") or {}).get("machine_id")
+        if isinstance(value, dict):
+            # The embedded Web API may represent a UUID by four big-endian words.
+            raw = b"".join(value.get(f"part{i}", 0).to_bytes(4, "big") for i in range(1, 5))
+            parsed = uuid.UUID(bytes=raw)
+        else:
+            parsed = uuid.UUID(value)
+        return str(parsed) if parsed.int else None
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
 class Web:
     def __init__(self, data):
         self.data = data
@@ -279,12 +313,13 @@ class Web:
         name = device_name(name)
         device = read(self.data / "devices" / name / "identity.json")
         record = read(self.data / "devices" / name / "authority.json")
-        if not record["enabled"]:
+        if record["enabled"] is not True:
             raise Problem("该设备的管理凭据已停用。")
         conf = read(self.data / "settings.json")["network"]
         if ip:
-            net = ipaddress.ip_network(conf["BUSINESS_CIDR"])
-            if ipaddress.ip_address(ip) not in net.hosts():
+            net = ipaddress.IPv4Network(conf["BUSINESS_CIDR"])
+            address = ipaddress.IPv4Address(ip)
+            if address not in net or address in (net.network_address, net.broadcast_address):
                 raise Problem("指定地址不在业务网的可分配范围")
         path = (
             "networks/"
@@ -294,20 +329,12 @@ class Web:
         uid = device["id"]
         self.login()
 
-        def listed(item):
-            info = item.get("info") or {}
-            parts = info.get("machine_id") or {}
-            if isinstance(parts, dict):
-                # Verify the exported device identifier against the registered machine.
-                chunks = [parts.get(f"part{i}", 0) for i in range(1, 5)]
-                return str(uuid.UUID(bytes=b"".join(i.to_bytes(4, "big") for i in chunks))) == uid
-            return str(parts) == uid
-
-        if not any(listed(m) for m in self.api("GET", "machines")["machines"]):
+        if not any(machine_id(m) == uid for m in self.api("GET", "machines")["machines"]):
             raise Problem("设备尚未登记或设备标识不一致，请先核对中台设备。")
         members = self.api("GET", path)["members"]
         if ip and any(
-            m["device_id"] != uid and ip in (m.get("virtual_ipv4"), m.get("allocated_ipv4"))
+            m["device_id"] != uid
+            and ip in (reported_ipv4(m.get("virtual_ipv4")), reported_ipv4(m.get("allocated_ipv4")))
             for m in members
         ):
             raise Problem("指定业务地址已分配给其他设备。")
@@ -323,8 +350,11 @@ class Web:
             self.api("PUT", target + "/config", {"config": settings})
         if ip:
             self.api("PATCH", target, {"virtual_ipv4": ip})
-        row = next(m for m in self.api("GET", path)["members"] if m["device_id"] == uid)
-        return row.get("virtual_ipv4") or row.get("allocated_ipv4")
+        members = self.api("GET", path)["members"]
+        row = next((m for m in members if m["device_id"] == uid), None)
+        if row is None:
+            raise Problem("业务网成员变更尚未确认，请刷新后重试。")
+        return reported_ipv4(row.get("virtual_ipv4")) or reported_ipv4(row.get("allocated_ipv4"))
 
 
 def manage_device(home, action, name, *, ip=None, admin=False):
@@ -383,16 +413,92 @@ def manage_device(home, action, name, *, ip=None, admin=False):
                 try:
                     admin_packages.sync(home)
                 except (OSError, Problem):
-                    raise Problem("凭据已吊销，清理旧包失败。请执行 sudo etctl packages。") from None
+                    raise Problem(
+                        "凭据已吊销，清理旧包失败。请执行 sudo etctl packages。"
+                    ) from None
             return "已禁用管理凭据和该设备的新证书连接。离线缓存须单独检查。"
         raise Problem("未知设备操作。")
 
 
-def enroll(data, cli, name, admin=False, *, automatic=False):
+def _temporary_keys(data, uid):
+    """Exact staging paths only. Never glob or remove the CA and gateway files."""
+    pki = data / "pki"
+    if not isinstance(uid, str) or not re.fullmatch(
+        r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", uid
+    ):
+        raise Problem("临时证书路径或设备标识异常。")
+    paths = tuple(
+        pki / f"{prefix}-{uid}.{ext}" for prefix in ("node", "browser") for ext in ("key", "crt")
+    )
+    if pki.is_symlink() or any(path.is_symlink() for path in paths):
+        raise Problem("临时证书路径含链接，已停止。")
+    return paths
+
+
+def recover_enrollment(data, cli):
+    """Keep a committed delivery or retire its unpublished grant. Caller holds grant_lock."""
+    journal = data / ISSUE_JOURNAL
+    if not journal.exists():
+        return
+    attempt = read(journal)
+    name = device_name(attempt["name"])
+    tag = attempt["grant"]
+    rid = attempt["request"]
+    uid = attempt["device"]
+    if not re.fullmatch("ctl-[0-9a-f]{32}", tag) or (
+        rid is not None and not re.fullmatch("[0-9a-f]{32}", rid)
+    ):
+        raise Problem("签发记录格式异常，请核对设备身份。")
+    folder = data / "devices" / name
+    identity = folder / "identity.json"
+    authority = folder / "authority.json"
+    if (
+        folder.is_symlink()
+        or (identity.exists() and read(identity)["id"] != uid)
+        or (authority.exists() and read(authority)["active"] != tag)
+    ):
+        raise Problem("签发记录不一致，请核对设备身份。")
+    if rid:
+        receipt = read(data / "applications" / (rid + ".json"))
+        if receipt["name"] != name or receipt["id"] != rid:
+            raise Problem("签发记录与申请不一致，请检查备份。")
+        if receipt["state"] == "offered":
+            offer = receipt["bundle"]
+            if offer["device"] != uid or offer["grant"]["credential_id"] != tag:
+                raise Problem("签发记录与待领取的凭据不一致，请检查备份。")
+        published = receipt["state"] not in ("approved", "expired")
+    else:
+        published = (data / "exports" / name / "client.conf").is_file()
+    for path in _temporary_keys(data, uid):
+        path.unlink(missing_ok=True)
+    if published:
+        # A lost reply is not a failed publication. Reuse the existing identity.
+        journal.unlink()
+        return
+
+    def live():
+        return any(g["credential_id"] == tag for g in cli("list").get("credentials", []))
+
+    # A lost generate response may still have created a grant in the core.
+    if live():
+        cli("revoke", tag)
+        if live():
+            raise Retry("unpublished grant cleanup not acknowledged")
+    identity.unlink(missing_ok=True)
+    authority.unlink(missing_ok=True)
+    if folder.exists():
+        folder.rmdir()
+    journal.unlink()
+
+
+def enroll(data, cli, name, admin=False, *, request_id=None):
     """Create exactly one device grant. Never export the business password or a CA key."""
     name = device_name(name)
-    if automatic and admin:
+    if request_id is not None and admin:
         raise Problem("通用包只允许登记普通设备。")
+    if request_id is not None and not re.fullmatch("[0-9a-f]{32}", request_id):
+        raise Problem("无效的申请编号")
+    recover_enrollment(data, cli)
     folder = data / "devices" / name
     export = data / "exports" / name / "client.conf"
     if folder.exists() or export.exists():
@@ -401,8 +507,6 @@ def enroll(data, cli, name, admin=False, *, automatic=False):
     network = {k: cfg[k] for k in (*PORT_KEYS, "PUBLIC_HOST", "MGMT_CIDR", "BUSINESS_CIDR")}
     network["mgmt_name"] = read(data / "secrets.json")["mgmt_name"]
     used = {read(p)["ip"] for p in (data / "devices").glob("*/identity.json")}
-    from config import pool
-
     net, limit = pool(cfg)
     ip = next((str(net[n]) for n in range(2, limit) if str(net[n]) not in used), None)
     if not ip:
@@ -413,7 +517,12 @@ def enroll(data, cli, name, admin=False, *, automatic=False):
     tag = "ctl-" + uuid.uuid4().hex
     keyname = "node-" + uid
     akey = "browser-" + uid
-    grant = None
+    journal = data / ISSUE_JOURNAL
+    temporary = _temporary_keys(data, uid)
+    if any(os.path.lexists(path) for path in temporary):
+        raise Problem("临时证书文件已存在，已停止签发。")
+    # Reserve the exact temporary files before generating any keys. Never journal secrets.
+    save(journal, dict(name=name, device=uid, grant=tag, request=request_id))
     try:
         make_pki(pki, keyname, "client")
         tls = {f"client.{ext}": (pki / f"{keyname}.{ext}").read_text() for ext in ["crt", "key"]}
@@ -422,6 +531,7 @@ def enroll(data, cli, name, admin=False, *, automatic=False):
         if admin:
             make_pki(pki, akey, "client")
             admin_cert = fingerprint((pki / f"{akey}.crt").read_text())
+        folder.mkdir(mode=0o700)
         grant = issue(cli, tag, group)
         bundle = dict(
             format=VERSION,
@@ -435,7 +545,6 @@ def enroll(data, cli, name, admin=False, *, automatic=False):
         )
         if admin:
             bundle["browser"] = browser_bundle(pki, akey)
-        folder.mkdir(mode=0o700)
         Authority(
             cli, folder / "authority.json", Record(fingerprint(tls["client.crt"]), ip, group, tag)
         )
@@ -443,19 +552,19 @@ def enroll(data, cli, name, admin=False, *, automatic=False):
             folder / "identity.json",
             dict(name=name, id=uid, admin=admin, ip=ip, browser=admin_cert),
         )
-        if automatic:
+        if request_id is not None:
+            # The queue commits the offer before releasing the grant lock.
             return bundle
         write(
             export,
             "# 设备专属文件，请通过可信渠道传输，勿跨设备复用或提交 Git。\n"
             f"SERVER_HOST={network['PUBLIC_HOST']}\nDEVICE_NAME={name}\nOFFLINE={str(cfg['OFFLINE']).lower()}\nENROLLMENT_B64={encode(bundle)}\n",
         )
-        return export
-    except Exception:
-        if grant:
-            cli("revoke", tag)
+    except BaseException:
+        recover_enrollment(data, cli)
         raise
     finally:
-        for n in (keyname, akey):
-            for e in ("key", "crt"):
-                (pki / f"{n}.{e}").unlink(missing_ok=True)
+        for path in temporary:
+            path.unlink(missing_ok=True)
+    journal.unlink()
+    return export

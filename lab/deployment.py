@@ -132,6 +132,12 @@ def verify_commands(n, management_ip, business_ip=None):
                     ),
                     f"{n.tag} etctl {which} reaches the requested RPC",
                 )
+                if which == "biz":
+                    summary = setup.business_peers(rows)
+                    verify(
+                        summary and summary[0] == expected and len(summary[1]) == 1,
+                        f"{n.tag} status shows one remote business address",
+                    )
         verify(management_ip in mgmt and management_ip not in biz, n.tag + " management RPC")
         if business_ip:
             verify(business_ip in biz and business_ip not in mgmt, n.tag + " business RPC")
@@ -141,13 +147,29 @@ def scenario(L):
     s, a, b, c = create(L)
     import socket
 
+    # Exercise a non-default subnet through both installers and subsequent upgrades.
+    template = s.dir / "server.conf"
+    requested = "10.88.20.0/24"
+    original = template.read_text()
+    config.write(template, original.replace(c["BUSINESS_CIDR"], requested))
+    c = config.server(template)
     with s.net():
         sentinel = socket.socket()
         sentinel.bind(("0.0.0.0", 11010))
         sentinel.listen()
-    template = s.dir / "server.conf"
     command(s, "deploy", "--config", str(template), "--offline")
     server_pid = s.jobs["service"].pid
+    changed = s.dir / "different.conf"
+    config.write(changed, original)
+    try:
+        command(s, "deploy", "--config", str(changed), "--offline")
+    except config.Problem as exc:
+        verify(
+            "BUSINESS_CIDR" in str(exc) and server_pid == s.jobs["service"].pid,
+            "changing an existing site's subnet via the template is rejected before restart",
+        )
+    else:
+        raise AssertionError("unexpected subnet change")
     (s.dir / "local-bin" / "etctl").unlink()
     command(s, "register-cli")
     verify(s.jobs["service"].pid == server_pid, "repair server commands without restarting")
@@ -258,6 +280,10 @@ def scenario(L):
         result = admin.approve("admin-pc")
         other = admin.approve("office-pc")
         note("approved", result, other)
+        verify(
+            all(ip and ip.startswith("10.88.20.") for ip in (result, other)),
+            "business addresses use the server's configured subnet",
+        )
     wait(lambda: a.has(result) and b.has(other) and a.ping(other), 100, "peer reachability")
     verify(b.ping(result), "real deployment dual network")
     verify_commands(a, a.mgmt, result)
@@ -305,6 +331,14 @@ def scenario(L):
         verify(remaining == ({replacement} if node is b else set()), "command cleanup " + node.tag)
         with node.net():
             verify(not firewall.current(), "clean firewall " + node.tag)
+    (member_backup,) = (s.dir / "backups").glob("uninstalled-*/downloads/EasyTier-Join.zip")
+    verify(
+        not member_archive.exists()
+        and not member_archive.with_suffix(".zip.sha256").exists()
+        and member_backup.with_suffix(".zip.sha256").read_text().split()[0]
+        == setup.upgrade.digest(member_backup),
+        "uninstall retired the site-specific common package into the protected backup",
+    )
     verify(replacement.read_text() == "other application", "replaced command survives uninstall")
     note("OK")
 
