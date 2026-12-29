@@ -225,8 +225,9 @@ def machine_id(row):
 
 
 class Web:
-    def __init__(self, data):
+    def __init__(self, data, *, timeout=12):
         self.data = data
+        self.timeout = timeout
         self.secrets = read(data / "secrets.json")
         self.cookie = ""
 
@@ -236,7 +237,7 @@ class Web:
         return hashlib.md5(value.encode(), usedforsecurity=False).hexdigest()
 
     def api(self, method, path, obj=None):
-        conn = http.client.HTTPConnection("127.0.0.1", LOOPBACK["WEB"], timeout=12)
+        conn = http.client.HTTPConnection("127.0.0.1", LOOPBACK["WEB"], timeout=self.timeout)
         try:
             headers = {"Content-Type": "application/json", "Cookie": self.cookie}
             conn.request(

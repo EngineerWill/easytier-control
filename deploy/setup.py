@@ -73,7 +73,7 @@ def requirements(action):
     if not Path("/run/systemd/system").is_dir() or not shutil.which("systemctl"):
         raise Problem("需要 systemd 和 systemctl。")
     # Diagnosis and shutdown must remain available after a host loses TUN support.
-    if action in ("status", "stop", "register-cli", "check-update"):
+    if action in ("status", "stop", "register-cli", "check-update", "doctor", "repair-biz-key"):
         return
     if action == "uninstall":
         if not shutil.which("nft"):
@@ -454,6 +454,10 @@ def show_business_status(state):
     if summary and summary[0]:
         ip, peers = summary
         print(f"本机业务 IP {ip}，其他有业务 IP 的设备 {len(peers)} 台。")
+        if len(rows) == 1:
+            print(
+                "业务网目前只有本机。请先检查服务器业务入口，并在控制服务器运行 sudo etctl doctor。"
+            )
         return
     print("本机暂未分配业务 IP。" if summary else "尚未取得业务节点列表。")
     print("请等待配置同步，或在服务器用 sudo etctl devices 核对授权。")
@@ -653,6 +657,15 @@ def manage(args):
         return
     if action == "status":
         show_status()
+        if (
+            state["role"] == "server"
+            and not WIN
+            and host.running()
+            and (HERE / "business.py").is_file()
+        ):
+            import business
+
+            business.status(HOME)
         return
     if action == "stop":
         host.stop()
@@ -777,6 +790,8 @@ def main():
             "stop",
             "restart",
             "status",
+            "doctor",
+            "repair-biz-key",
             "update",
             "check-update",
             "online-update",
@@ -794,6 +809,7 @@ def main():
     ap.add_argument("name", nargs="?")
     ap.add_argument("--config", type=Path)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--json", action="store_true", help="仅供服务器 doctor 以 JSON 输出检查结果")
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--admin", action="store_true")
     ap.add_argument("--yes", action="store_true")
@@ -806,6 +822,10 @@ def main():
             raise Problem("请使用 Ubuntu 服务端部署包。")
         args.action = "server"
     os.umask(0o077)
+    if args.json and args.action != "doctor":
+        raise Problem("--json 仅适用于服务器 doctor 检查。")
+    if args.action in ("doctor", "repair-biz-key") and (args.offline or args.name is not None):
+        raise Problem("业务网检查和修复不接受额外参数。")
     if args.check and args.action not in ("server", "client"):
         raise Problem("预检仅支持 server/client。")
     if args.config and args.action not in ("server", "client"):
@@ -881,6 +901,14 @@ def main():
             raise Problem("请从 install.ps1 启动以设置目录权限。")
         HOME.mkdir(mode=0o700)
         write(HOME / ".owner", VERSION)
+    if args.action in ("doctor", "repair-biz-key"):
+        if WIN or not (HERE / "business.py").is_file():
+            raise Problem("请在 Ubuntu 控制服务器上使用新版服务器包或 sudo etctl。")
+        import business
+
+        if not business.run(HOME, repair=args.action == "repair-biz-key", as_json=args.json):
+            raise SystemExit(1)
+        return
     if args.action in ("online-update", "check-update"):
         # Do not hold the service lock during user input, downloads or the child install.
         if args.offline:

@@ -3,8 +3,10 @@
 
 import contextlib
 import http.client
+import io
 import json
 import os
+import secrets
 import shutil
 import ssl
 import subprocess as sp
@@ -141,6 +143,83 @@ def verify_commands(n, management_ip, business_ip=None):
         verify(management_ip in mgmt and management_ip not in biz, n.tag + " management RPC")
         if business_ip:
             verify(business_ip in biz and business_ip not in mgmt, n.tag + " business RPC")
+
+
+def verify_key_repair(server, left, right, left_ip, right_ip):
+    """Change only a disposable site's Web key, then use the shipped server commands."""
+    data = server.dir / "data"
+    path = "networks/" + config.read(data / "business.json")["network_id"]
+    web = authority.Web(data)
+    pids = [n.jobs["service"].pid for n in (server, left, right)]
+    with server.net():
+        web.login()
+        original = web.api("GET", path)
+        fields = ("display_name", "networking_method", "peer_urls", "virtual_cidr", "secure_mode")
+        foreign = secrets.token_hex(32)
+        web.api(
+            "PATCH",
+            path,
+            {
+                "settings": {key: original[key] for key in fields},
+                "network_secret": foreign,
+            },
+        )
+
+    def alone(node):
+        try:
+            with node.net():
+                peers = agent.tool(node.dir / "bin", config.LOOPBACK["BIZ"], "peer")
+            return len(peers) == 1 and peers[0]["cost"] == "Local"
+        except (OSError, renewal.Retry, sp.TimeoutExpired):
+            return False
+
+    wait(lambda: all(alone(n) for n in (server, left, right)), 105, "Web key mismatch")
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        try:
+            command(server, "doctor", "--json")
+        except SystemExit as exc:
+            if exc.code != 1:
+                raise
+        else:
+            raise AssertionError("doctor must report the mismatch")
+    report = json.loads(output.getvalue())
+    verify(
+        report["can_repair"] and report["checks"]["business_key"] is False,
+        "server detects the only mismatched setting",
+    )
+    with (
+        contextlib.redirect_stdout(output),
+        patch.object(sys.stdin, "isatty", return_value=True),
+        patch("builtins.input", return_value="REPAIR") as answer,
+    ):
+        command(server, "repair-biz-key")
+        command(server, "repair-biz-key")
+        command(server, "doctor")
+        answer.assert_called_once()
+    verify(
+        all(secret not in output.getvalue() for secret in (foreign, original["network_secret"])),
+        "doctor and repair never print keys",
+    )
+    (backup,) = (server.dir / "backups").glob("web-before-*.json")
+    verify(
+        backup.stat().st_mode & 0o777 == 0o600 and config.read(backup)["network_secret"] == foreign,
+        "exactly one private backup, repeat repair has no effect",
+    )
+    with server.net():
+        verify(web.api("GET", path) == original, "all network settings restored")
+    wait(
+        lambda: left.has(left_ip)
+        and right.has(right_ip)
+        and left.ping(right_ip)
+        and right.ping(left_ip),
+        95,
+        "two-way traffic after restoring the key",
+    )
+    verify(
+        pids == [n.jobs["service"].pid for n in (server, left, right)],
+        "original business addresses and traffic restored without service restarts",
+    )
 
 
 def scenario(L):
@@ -321,6 +400,7 @@ def scenario(L):
             len(existing) == 1 and existing[0]["member_count"] == 2,
             "controller DB survived upgrade",
         )
+    verify_key_repair(s, a, b, result, other)
     verify(a.tcp(s.addr, 11010), "old port survives")
     sentinel.close()
     replacement = b.dir / "local-bin" / "et-biz"

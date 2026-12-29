@@ -47,12 +47,13 @@ WIN_FILES = (
     "deploy/windows_preflight.py",
 )
 LINUX_FILES = ("deploy/linux_commands.py", "deploy/linux_etctl.sh")
+SERVER_MAINTENANCE = ("deploy/admin_packages.py", "deploy/business.py")
 SERVER_FILES = (
     "tools/package.py",
     "tools/server-install.sh",
     "deploy/desk.py",
     "deploy/admission.py",
-    "deploy/admin_packages.py",
+    *SERVER_MAINTENANCE,
     "deploy/local_admin.py",
     "deploy/inventory.py",
     "deploy/etctl.py",
@@ -146,7 +147,7 @@ def install_runner(root, app, server, win):
             raise Problem("请使用不早于本机维护程序的安装包。")
     files = RUN_FILES + (WIN_FILES if win else LINUX_FILES)
     if server:
-        files += ("deploy/admin_packages.py",)
+        files += SERVER_MAINTENANCE
     with tempfile.TemporaryDirectory(prefix=".et-runner-", dir=app) as scratch:
         staging = Path(scratch) / "new"
         old = Path(scratch) / "previous"

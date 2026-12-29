@@ -179,6 +179,7 @@ class WindowsEtctl(unittest.TestCase):
             data = json.loads(out)
             self.assertEqual(data["biz"]["peers"], 0)
             self.assertIn("没有在线对端", data["issues"][0])
+            self.assertIn("sudo etctl doctor", data["issues"][0])
         for out in self.invoke("doctor --json", 1, offline="pending"):
             data = json.loads(out)
             self.assertTrue(data["biz"]["reachable"])

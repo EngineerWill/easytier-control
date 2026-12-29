@@ -248,6 +248,7 @@ class UpgradeTests(unittest.TestCase):
         for case in (
             {"omit": "EasyTier-Server/server.conf"},
             {"omit": u.CONTROL + "deploy/desk/desk.js"},
+            {"omit": u.CONTROL + "deploy/business.py"},
             {"omit": u.CONTROL + "install.cmd"},
             {"empty": u.CONTROL + u.ENTRY},
         ):
@@ -308,6 +309,7 @@ class UpgradeTests(unittest.TestCase):
             self.assertFalse(list(root.rglob("*.conf")))
             self.assertFalse(list(root.rglob("*.json")))
             self.assertEqual((root / "deploy/admin_packages.py").exists(), server)
+            self.assertEqual((root / "deploy/business.py").exists(), server)
             self.assertEqual((root / "deploy/windows_etctl.ps1").exists(), win)
             self.assertEqual((root / "deploy/linux_etctl.sh").exists(), not win)
             # Match both installed launchers. Isolated child Python ignores PYTHONUTF8

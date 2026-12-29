@@ -28,6 +28,8 @@ usage() {
     echo 'sudo etctl uninstall        卸载本机服务并保留备份'
     if [ -n "$admin" ] && [ -x "$admin" ]; then
         echo 'sudo etctl tui              进入服务器管理台'
+        echo 'sudo etctl doctor [--json]  核对业务网和中继配置，不修改设置'
+        echo 'sudo etctl repair-biz-key   核对并按确认恢复中继原业务密钥'
         echo 'sudo etctl issue 名称 [--admin]  签发专属身份，加 --admin 生成管理员包'
         echo 'sudo etctl approve 标识 [--ip 地址]  授权已登记设备加入业务网'
         echo 'sudo etctl withdraw 标识    撤销业务访问，保留管理连接'
@@ -69,9 +71,13 @@ if [ "$#" -gt 0 ]; then
             if [ "$#" -ne 1 ]; then echo '维护命令不接受额外参数。' >&2; exit 2; fi
             if [ "$1" = update ]; then maintain online-update; else maintain "$1"; fi
             exit $? ;;
-        issue|approve|withdraw|revoke|sync-admin)
+        issue|approve|withdraw|revoke|sync-admin|doctor|repair-biz-key)
             if [ -z "$admin" ] || [ ! -x "$admin" ]; then
                 echo '该操作只能在 Ubuntu 控制服务器上执行。' >&2
+                exit 2
+            fi
+            if [ "$1" = repair-biz-key ] && [ "$#" -ne 1 ]; then
+                echo '请直接运行 sudo etctl repair-biz-key，按提示确认。' >&2
                 exit 2
             fi
             maintain "$@"
@@ -112,6 +118,9 @@ while :; do
     echo '  6  检查更新并升级'
     echo '  7  回退版本'
     echo '  8  卸载本机服务并保留备份'
+    if [ -n "$admin" ] && [ -x "$admin" ]; then
+        echo '  9  业务网检查与密钥修复'
+    fi
     echo '  0  退出'
     printf '请选择 › '
     IFS= read -r choice || break
@@ -137,6 +146,13 @@ while :; do
         6) maintain online-update; exit $? ;;
         7) maintain rollback; exit $? ;;
         8) maintain uninstall; exit $? ;;
+        9)
+            if [ -n "$admin" ] && [ -x "$admin" ]; then
+                maintain repair-biz-key
+            else
+                echo '请在 Ubuntu 控制服务器上运行 sudo etctl doctor。'
+            fi
+            continue ;;
         0|q|Q) break ;;
         *) echo '请输入菜单中的数字。'; continue ;;
     esac
@@ -145,6 +161,11 @@ while :; do
         echo 'Local 为本机，p2p 为直连，relay 为经中继转发。'
         if [ "$choice" = 1 ]; then
             echo '业务中继通常没有 IPv4。地址为空的行不能作为业务 IP 使用。'
+            if [ -n "$admin" ] && [ -x "$admin" ]; then
+                echo '如果只看到本机，请按 9 核对业务网和中继配置。'
+            else
+                echo '如果只看到本机，请在控制服务器运行 sudo etctl doctor。'
+            fi
         fi
     else
         echo '节点查询失败或超时。请按 4 查看服务状态，并核对设备授权。' >&2

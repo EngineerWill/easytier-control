@@ -106,8 +106,9 @@ jobs:
           下载 `EasyTier-Server.zip` 和同名的 `.sha256` 校验文件。通用包仅含程序和空白站点模板，管理员和普通设备的接入包由自己的服务器生成。
 
           - 首次部署，在 Ubuntu 解压后填写 `server.conf` 的 `PUBLIC_HOST`，执行 `sudo bash install.sh`。
+          - 业务网只看到本机时，在控制服务器运行 `sudo etctl doctor` 核对配置。菜单 9 在仅密钥不一致时提供备份和交互修复。已因泄露弃用的密钥请勿恢复。
           - 旧版接入更新菜单，在解压后的 EasyTier-Server 目录运行 `sudo bash install.sh register-cli` 或 Windows 的 `.\app\install.cmd register-cli`，然后重新打开终端。
-          - Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`，按 6 检查可匿名下载的正式版，7 回退，8 卸载。升级前保留独立登录通道并备份站点。
+          - Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`。菜单 6 仅适用于可匿名下载的正式版，7 回退，8 卸载。升级前保留独立登录通道并备份站点。
           - 私有仓库请先登录 GitHub 下载并核验新版通用包。在解压后的 EasyTier-Server 目录运行 `sudo bash install.sh update` 或 Windows 的 `.\app\install.cmd update`，无需向客户端分发 GitHub 令牌。
 
           [部署与维护指南](https://github.com/EngineerWill/easytier-control/blob/main/docs/deploy.md)
@@ -121,3 +122,26 @@ jobs:
           gh release create "$TAG" --verify-tag --latest --title "EasyTier Control $TAG" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             dist/EasyTier-Server.zip dist/EasyTier-Server.zip.sha256
+      - name: Check latest release and compare both downloads with the verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          check=$(mktemp -d "$RUNNER_TEMP/et-release.XXXXXXXX")
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$check/latest.json"
+            if jq -e --arg tag "$TAG" '.tag_name == $tag and (.assets | length == 2)' "$check/latest.json" >/dev/null; then
+              break
+            fi
+            sleep 3
+          done
+          jq -e --arg tag "$TAG" '
+            .tag_name == $tag and .draft == false and .prerelease == false and
+            ([.assets[].name] | sort) == ["EasyTier-Server.zip", "EasyTier-Server.zip.sha256"] and
+            all(.assets[]; .state == "uploaded")
+          ' "$check/latest.json"
+          gh release download "$TAG" --dir "$check" -p EasyTier-Server.zip -p EasyTier-Server.zip.sha256
+          cmp dist/EasyTier-Server.zip "$check/EasyTier-Server.zip"
+          cmp dist/EasyTier-Server.zip.sha256 "$check/EasyTier-Server.zip.sha256"
+          (cd "$check" && sha256sum -c EasyTier-Server.zip.sha256 && cat EasyTier-Server.zip.sha256)

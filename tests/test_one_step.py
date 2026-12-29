@@ -41,6 +41,7 @@ class DeploymentPackage(TestCase):
             self.assertEqual({k.split("/")[1] for k in names}, {"install.sh", "server.conf", "app"})
             self.assertEqual(z.read("EasyTier-Server/server.conf"), b"PUBLIC_HOST=192.0.2.7\n")
             self.assertIn("EasyTier-Server/app/deploy/admin_packages.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/business.py", names)
             self.assertEqual(
                 [k for k in names if k.endswith((".conf", ".json", ".crt", ".pem", ".key"))],
                 ["EasyTier-Server/server.conf"],
@@ -56,6 +57,7 @@ class DeploymentPackage(TestCase):
             )
             self.assertIn("easytier-control/payload/deploy/setup.py", z.namelist())
             self.assertNotIn("easytier-control/payload/deploy/admin_packages.py", z.namelist())
+            self.assertNotIn("easytier-control/payload/deploy/business.py", z.namelist())
             self.assertTrue(z.read("easytier-control/install.ps1").startswith(b"\xef\xbb\xbf"))
 
     def test_mismatched_site_or_explicit_change_not_overwritten(self):

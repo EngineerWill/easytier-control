@@ -152,6 +152,8 @@ def sync(home: Path, role: str, *, remove=False, directory=BIN, search=None) -> 
         notices.append("系统命令已就绪，请用 sudo 运行 " + "、".join(ready))
     if "etctl" in ready:
         notices.append("运行 sudo etctl 打开菜单，1 业务网，2 管理网，6 更新，7 回退，8 卸载。")
+        if role == "server":
+            notices.append("服务器菜单 9 可检查业务网配置，密钥不一致时按提示确认修复。")
     if (
         ready
         and directory == BIN

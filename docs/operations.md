@@ -62,7 +62,7 @@
 
 1. 更新根目录的 `VERSION`，使用 `v主版本.次版本.修订号`。在隔离环境验证后合入 `main`。
 2. 在该提交上创建同名 Git 标签并推送。正常推送 `main` 只运行检查并生成临时构建产物。正式版发布工作只接受本仓库中、位于 `main` 历史上、与文件版本一致的标签。
-3. 工作流在 Ubuntu 和 Windows 上执行检查，核对两次干净构建的 ZIP 摘要一致，再发布 `EasyTier-Server.zip` 和 `EasyTier-Server.zip.sha256`。不要覆盖已发布的版本，更改代码后发布新版本。不要使用 `--prefill` 构建公开包。
+3. 工作流在 Ubuntu 和 Windows 上执行检查，核对两次干净构建的 ZIP 摘要一致，再发布 `EasyTier-Server.zip` 和 `EasyTier-Server.zip.sha256`。发布后自动核对最新标签及附件清单，重新下载两个附件并与构建文件逐字节比较。不要覆盖已发布的版本，更改代码后发布新版本。不要使用 `--prefill` 构建公开包。
 4. 发布后检查 [最新正式版](https://github.com/EngineerWill/easytier-control/releases/latest) 和下载摘要。私有项目通过有权限的账号取回通用包，核验后在隔离副本上升级。仅对允许匿名访问的发布，另用两个平台的 `check-update` 检查可见版本。
 
 ## 程序选择和回退

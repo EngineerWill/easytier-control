@@ -119,6 +119,9 @@ class LinuxCommandTests(unittest.TestCase):
         config.write(runner, "import sys\nprint(*sys.argv[1:], sep='\\n')\n")
         ctl = self.directory / "etctl"
         operations = (
+            ["doctor"],
+            ["doctor", "--json"],
+            ["repair-biz-key"],
             ["issue", "desk", "--admin"],
             ["approve", "desk", "--ip", "10.240.62.9"],
             ["withdraw", "desk"],
@@ -210,12 +213,14 @@ class LinuxCommandTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("script"), "requires a pseudo-terminal")
     def test_interactive_menu_both_roles_and_server_handoff(self):
+        runner = self.home / "app/maintenance/deploy/setup.py"
+        config.write(runner, "import sys\nprint('MAINT', *sys.argv[1:])\n")
         for role in ("client", "server"):
             self.sync(role)
             command = shlex.quote(str(self.directory / "etctl"))
             process = subprocess.run(
                 ["script", "-qec", command + (" menu" if role == "client" else ""), "/dev/null"],
-                input="invalid\n1\n2\n3\n0\n",
+                input="invalid\n1\n2\n3\n9\n0\n",
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -231,6 +236,13 @@ class LinuxCommandTests(unittest.TestCase):
             self.assertEqual(any(s.endswith("tui") for s in out.splitlines()), role == "server")
             self.assertEqual("3  入网帮助" in out, role == "client")
             self.assertEqual("sudo etctl tui" in out, role == "client")
+            self.assertEqual("9  业务网检查与密钥修复" in out, role == "server")
+            self.assertEqual("MAINT repair-biz-key" in out, role == "server")
+            bypass = subprocess.run(
+                [self.directory / "etctl", "repair-biz-key", "--yes"], capture_output=True
+            )
+            self.assertEqual(bypass.returncode, 2)
+            self.assertNotIn(b"MAINT", bypass.stdout)
 
     @unittest.skipUnless(shutil.which("script"), "requires a pseudo-terminal")
     def test_query_timeout_returns_to_menu(self):

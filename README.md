@@ -4,7 +4,7 @@
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-[GitHub 正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
+[GitHub 正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [业务网排障](#业务网检查与密钥修复) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
 ## 安装入口
 
@@ -56,6 +56,7 @@ EasyTier Control · 本机管理
   6  检查更新并升级
   7  回退版本
   8  卸载本机服务并保留备份
+  9  业务网检查与密钥修复（仅控制服务器）
   0  退出
 ```
 
@@ -64,6 +65,16 @@ EasyTier Control · 本机管理
 节点表中 `Local` 是本机，`p2p` 表示直连，`relay` 表示经中继。云端业务中继不创建业务虚拟网卡，IP 一栏可以为空。只看这一行无法判断远端电脑是否获批。可在服务器用 `sudo etctl devices` 核对登记、授权与分配地址。
 
 **只修复菜单或命令补全**，在每台机器上解压新版服务器包，进入 `EasyTier-Server` 目录。Ubuntu 运行 `sudo bash install.sh register-cli`，Windows 在 PowerShell 运行 `.\app\install.cmd register-cli`。重新打开终端。仅注册命令不会升级常驻服务或重启。详见[命令补全与修复](docs/deploy.md#系统命令)。
+
+## 业务网检查与密钥修复
+
+两台设备都拿到了业务 IP，节点表却各自只剩 `Local` 时，请在 **Ubuntu 控制服务器** 运行 `sudo etctl doctor`。菜单 **4** 也会显示检查摘要。它会对比控制台和本机中继的网络标识、业务密钥、安全模式、网段、组网方式与初始节点，不显示密钥。
+
+- **只有业务密钥不一致**，且中继原密钥仍可信时，选择菜单 **9** 或执行 `sudo etctl repair-biz-key`。确认方向后输入 `REPAIR`。程序先保存受保护的备份，再将中继原密钥写回控制台。配置一致时不会重复写入。
+- **因泄露正在换密钥**，请取消修复，避免恢复已弃用的密钥。若还有网段或入口等差异，先核对站点设置。
+- **确认恢复**，刷新已打开的管理网页，等待配置同步。用两台设备各自的菜单 **1** 核对业务对端，再测试实际业务。只看到无 IP 的中继无法证明终端间已连通。
+
+已有 v1.0.0 或 v1.0.1 站点，可在新版 `EasyTier-Server` 目录运行 `sudo bash install.sh register-cli` 启用新菜单和维护命令，无需重启或重新分发客户端。完整升级另见[本地包升级](#用本地包升级)。[详细排障步骤](docs/deploy.md#业务网检查与密钥修复)
 
 ## 安装后的系统命令
 
