@@ -22,12 +22,13 @@ usage() {
     echo 'sudo etctl start            启动本机服务'
     echo 'sudo etctl stop             停止本机服务（会断开双网连接）'
     echo 'sudo etctl restart          重启本机服务'
-    echo 'sudo etctl check-update     只查询两个仓库的正式版'
+    echo 'sudo etctl check-update     只查询本站已发布版本'
     echo 'sudo etctl update           检查更新，确认后升级'
     echo 'sudo etctl rollback         校验并回退本机程序'
     echo 'sudo etctl uninstall        卸载本机服务并保留备份'
     if [ -n "$admin" ] && [ -x "$admin" ]; then
         echo 'sudo etctl tui              进入服务器管理台'
+        echo 'sudo etctl updates          管理本站升级包和发布范围'
         echo 'sudo etctl doctor [--json]  核对业务网和中继配置，不修改设置'
         echo 'sudo etctl repair-biz-key   核对并按确认恢复中继原业务密钥'
         echo 'sudo etctl issue 名称 [--admin]  签发专属身份，加 --admin 生成管理员包'
@@ -115,11 +116,12 @@ while :; do
     fi
     echo '  4  查看运行状态'
     echo '  5  重启本机服务'
-    echo '  6  检查更新并升级'
+    echo '  6  检查本站更新并升级'
     echo '  7  回退版本'
     echo '  8  卸载本机服务并保留备份'
     if [ -n "$admin" ] && [ -x "$admin" ]; then
         echo '  9  业务网检查与密钥修复'
+        echo ' 10  更新中心（缓存、试用、发布）'
     fi
     echo '  0  退出'
     printf '请选择 › '
@@ -146,6 +148,13 @@ while :; do
         6) maintain online-update; exit $? ;;
         7) maintain rollback; exit $? ;;
         8) maintain uninstall; exit $? ;;
+        10)
+            if [ -n "$admin" ] && [ -x "$admin" ]; then
+                "$admin" updates
+            else
+                echo '更新中心只能在服务器上管理。'
+            fi
+            continue ;;
         9)
             if [ -n "$admin" ] && [ -x "$admin" ]; then
                 maintain repair-biz-key

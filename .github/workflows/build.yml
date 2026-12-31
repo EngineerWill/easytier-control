@@ -108,8 +108,8 @@ jobs:
           - 首次部署，在 Ubuntu 解压后填写 `server.conf` 的 `PUBLIC_HOST`，执行 `sudo bash install.sh`。
           - 业务网只看到本机时，在控制服务器运行 `sudo etctl doctor` 核对配置。菜单 9 在仅密钥不一致时提供备份和交互修复。已因泄露弃用的密钥请勿恢复。
           - 旧版接入更新菜单，在解压后的 EasyTier-Server 目录运行 `sudo bash install.sh register-cli` 或 Windows 的 `.\app\install.cmd register-cli`，然后重新打开终端。
-          - Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`。菜单 6 仅适用于可匿名下载的正式版，7 回退，8 卸载。升级前保留独立登录通道并备份站点。
-          - 私有仓库请先登录 GitHub 下载并核验新版通用包。在解压后的 EasyTier-Server 目录运行 `sudo bash install.sh update` 或 Windows 的 `.\app\install.cmd update`，无需向客户端分发 GitHub 令牌。
+          - Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`。菜单 6 检查本站发布，7 回退，8 卸载。服务器菜单 10 管理更新缓存和发布。升级前保留独立登录通道并备份站点。
+          - 控制服务器升级后，旧客户端可先使用更新中心的 EasyTier-Update-Setup.zip 接入。完整本地升级可在解压后的 EasyTier-Server 目录运行 `sudo bash install.sh update` 或 Windows 的 `.\app\install.cmd update`，无需向客户端分发 GitHub 令牌。
 
           [部署与维护指南](https://github.com/EngineerWill/easytier-control/blob/main/docs/deploy.md)
           DOC

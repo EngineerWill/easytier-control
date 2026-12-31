@@ -191,6 +191,24 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action")
     commands.add_parser("tui", help="交互管理台")
     commands.add_parser("packages", help="校验并修复管理员专属包和普通成员包")
+    updates = commands.add_parser("updates", help="本站更新中心，查看、同步、试用和发布")
+    updates.add_argument(
+        "operation",
+        nargs="?",
+        choices=(
+            "list",
+            "refresh",
+            "import",
+            "trial",
+            "publish",
+            "end-trial",
+            "withdraw",
+            "sync-on",
+            "sync-off",
+        ),
+    )
+    updates.add_argument("target", nargs="?", help="候选版本编号或本地通用 ZIP")
+    updates.add_argument("--sha256", help="导入包时独立核对的 SHA-256")
     for key, title in (("queue", "申请队列"), ("devices", "管理设备与业务成员")):
         cmd = commands.add_parser(key, help=title)
         cmd.add_argument("--search", default="", help="设备标识、显示名、核对码或 IP")
@@ -206,7 +224,11 @@ def main(argv=None):
     commands.add_parser("rotate-join", help="更换通用接入凭据，需交互确认")
     args = parser.parse_args(argv)
     console = Console()
-    if args.action in (None, "tui"):
+    if args.action == "updates":
+        import update_hub
+
+        update_hub.console(console.home, args)
+    elif args.action in (None, "tui"):
         import terminal
 
         terminal.run(console)

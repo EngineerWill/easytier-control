@@ -42,12 +42,42 @@ class DeploymentPackage(TestCase):
             self.assertEqual(z.read("EasyTier-Server/server.conf"), b"PUBLIC_HOST=192.0.2.7\n")
             self.assertIn("EasyTier-Server/app/deploy/admin_packages.py", names)
             self.assertIn("EasyTier-Server/app/deploy/business.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/controller.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/management.py", names)
+            self.assertIn("EasyTier-Server/app/lab/managed.py", names)
+            self.assertIn("EasyTier-Server/app/lab/updates.py", names)
+            self.assertIn("EasyTier-Server/app/deploy/update_hub.py", names)
+            for platform in ("linux", "windows"):
+                with zipfile.ZipFile(
+                    io.BytesIO(z.read(f"EasyTier-Server/app/updates/{platform}.zip"))
+                ) as small:
+                    for item in small.namelist():
+                        self.assertEqual(small.read(item), z.read(item))
+                    self.assertNotIn("EasyTier-Server/app/deploy/update_hub.py", small.namelist())
+                    self.assertIn("EasyTier-Server/app/deploy/site_updates.py", small.namelist())
+                    self.assertFalse(
+                        any(
+                            n.endswith((".exe", ".zip", ".key", ".crt", ".json", ".conf"))
+                            for n in small.namelist()
+                        )
+                    )
+            self.assertFalse(any("demo" in s.lower() or "preview" in s.lower() for s in names))
             self.assertEqual(
                 [k for k in names if k.endswith((".conf", ".json", ".crt", ".pem", ".key"))],
                 ["EasyTier-Server/server.conf"],
             )
             self.assertNotIn(b"\r", z.read("EasyTier-Server/install.sh"))
-            for name in ("index.html", "style.css", "desk.js"):
+            for name in (
+                "index.html",
+                "style.css",
+                "desk.js",
+                "network.html",
+                "network.css",
+                "network.js",
+                "updates.html",
+                "updates.css",
+                "updates.js",
+            ):
                 self.assertNotIn(b"\r", z.read("EasyTier-Server/app/deploy/desk/" + name))
         package.client_base(self.home / "test.zip")
         with zipfile.ZipFile(self.home / "test.zip") as z:
@@ -58,6 +88,12 @@ class DeploymentPackage(TestCase):
             self.assertIn("easytier-control/payload/deploy/setup.py", z.namelist())
             self.assertNotIn("easytier-control/payload/deploy/admin_packages.py", z.namelist())
             self.assertNotIn("easytier-control/payload/deploy/business.py", z.namelist())
+            self.assertIn("easytier-control/payload/deploy/management.py", z.namelist())
+            self.assertNotIn("easytier-control/payload/deploy/controller.py", z.namelist())
+            self.assertNotIn("easytier-control/payload/deploy/update_hub.py", z.namelist())
+            self.assertIn("easytier-control/payload/deploy/site_updates.py", z.namelist())
+            self.assertIn("easytier-control/payload/deploy/verify_update.ps1", z.namelist())
+            self.assertFalse(any("/desk/" in name for name in z.namelist()))
             self.assertTrue(z.read("easytier-control/install.ps1").startswith(b"\xef\xbb\xbf"))
 
     def test_mismatched_site_or_explicit_change_not_overwritten(self):
@@ -67,6 +103,35 @@ class DeploymentPackage(TestCase):
             with self.assertRaises(config.Problem):
                 setup.deploy_existing(args, self.state, self.profile, config.server(self.profile))
         self.assertEqual(args.action, "server")
+
+    def test_small_setup_has_only_an_existing_client_maintenance_entry(self):
+        path = self.home / "EasyTier-Update-Setup.zip"
+        digest = package.update_link(path)
+        self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertLess(path.stat().st_size, 512 * 1024)
+        with zipfile.ZipFile(path) as z:
+            self.assertIsNone(z.testzip())
+            names = z.namelist()
+            self.assertFalse(
+                any(
+                    name.endswith((".zip", ".exe", ".json", ".key", ".conf", ".crt", ".pem"))
+                    for name in names
+                )
+            )
+            self.assertIn("EasyTier-Update-Setup/app/UPDATE-LINK", names)
+            self.assertIn("EasyTier-Update-Setup/app/deploy/verify_update.ps1", names)
+            self.assertIn(b"register-cli", z.read("EasyTier-Update-Setup/Enable-Updates.cmd"))
+            self.assertIn(b"register-cli", z.read("EasyTier-Update-Setup/enable-updates.sh"))
+            z.extractall(self.home)
+        repo = self.home / "EasyTier-Update-Setup/app"
+        with (
+            patch.object(setup, "REPO", repo),
+            patch.object(sys, "argv", ["setup.py", "update"]),
+            patch.object(setup, "requirements") as req,
+            self.assertRaisesRegex(config.Problem, "已有客户端"),
+        ):
+            setup.main()
+        req.assert_not_called()
 
     def test_omitted_defaults_keep_original_settings_for_upgrade(self):
         args = SimpleNamespace(action="server", offline=True)

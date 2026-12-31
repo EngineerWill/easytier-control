@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>更新中心 · EasyTier Control</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/network.css" />
+    <link rel="stylesheet" href="/updates.css" />
+    <script defer src="/updates.js"></script>
+  </head>
+  <body data-console="__NATIVE_PORT__" class="network-page">
+    <header>
+      <nav>
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="#075e58" stroke="none" />
+            <path d="M9 21 17 9 24 21Z" stroke="#a9f0d8" />
+            <g fill="white" stroke="none">
+              <circle cx="9" cy="21" r="3" />
+              <circle cx="17" cy="9" r="3" />
+              <circle cx="24" cy="21" r="3" />
+            </g></svg
+          >EasyTier <span>Control</span>
+        </div>
+        <div class="control-nav">
+          <a href="/">设备审批</a><a href="/network">业务管理</a
+          ><a class="web" target="_blank" rel="noopener noreferrer">网络控制台 ↗</a>
+        </div>
+      </nav>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <div class="eyebrow"><span class="dot"></span>管理网 / 版本发布</div>
+          <h1>更新中心</h1>
+          <p>服务器缓存版本。管理员确认发布后，设备可在本机菜单 6 查看并选择安装。</p>
+        </div>
+        <div class="updated">
+          <span id="clock" class="clock">正在连接…</span><button id="refresh">刷新页面</button>
+        </div>
+      </section>
+      <div id="notice" role="status" hidden></div>
+      <section class="login" id="login" hidden>
+        <h2>请先登录网络控制台</h2>
+        <p>在同一浏览器登录管理员账号，再返回本页刷新。</p>
+        <a class="web btn" target="_blank" rel="noopener noreferrer">前往登录 ↗</a>
+      </section>
+      <div id="workspace" hidden>
+        <section class="channels" aria-label="分发范围">
+          <article class="live">
+            <div class="cap">
+              <h2>全部已授权设备</h2>
+              <span class="status" id="currentLabel">尚未发布</span>
+            </div>
+            <strong id="current">—</strong>
+            <p id="currentDetail"></p>
+          </article>
+          <article>
+            <div class="cap">
+              <h2>管理员设备</h2>
+              <span class="status" id="trialLabel">未试用</span>
+            </div>
+            <strong id="trial">—</strong>
+            <p id="trialDetail"></p>
+          </article>
+        </section>
+        <section class="panel releases">
+          <div class="bar">
+            <div>
+              <h2>服务器缓存</h2>
+              <p id="sync" role="status"></p>
+              <p id="schedule"></p>
+            </div>
+            <div class="actions">
+              <button id="toggleSync">暂停同步</button
+              ><button id="syncNow">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+                >同步正式版
+              </button>
+            </div>
+          </div>
+          <div id="rows"></div>
+          <div class="bar controls">
+            <p>撤回只停止后续分发，已经安装的设备保持当前版本。</p>
+            <div class="actions">
+              <button id="end-trial" hidden>结束试用</button
+              ><button class="danger" id="withdraw" hidden>撤回分发</button>
+            </div>
+          </div>
+        </section>
+        <section class="panel fleet">
+          <div class="bar">
+            <div>
+              <h2>设备版本</h2>
+              <p id="progress"></p>
+            </div>
+            <label class="filter"><input id="pendingOnly" type="checkbox" />只看未匹配设备</label>
+          </div>
+          <div id="devices"></div>
+          <p class="bar footnote">版本来自管理网回报。无近期回报可能是设备离线或客户端版本较旧。</p>
+        </section>
+        <section class="panel fleet" id="bridge" hidden>
+          <div class="bar">
+            <div>
+              <h2>旧客户端首次接入</h2>
+              <p>
+                若菜单 6 仍查询 GitHub，把此工具交给已有设备。解压后，Windows 双击
+                <code>Enable-Updates.cmd</code>，Ubuntu 运行
+                <code>sudo bash enable-updates.sh</code>。不重启服务。
+              </p>
+              <details>
+                <summary>接入工具 SHA-256</summary>
+                <code id="linkHash"></code>
+              </details>
+            </div>
+            <a class="btn" href="/updates/setup.zip" download="EasyTier-Update-Setup.zip"
+              >下载接入工具</a
+            >
+          </div>
+        </section>
+        <footer>
+          可在服务器使用
+          <code>sudo etctl updates import 通用包.zip --sha256 已核对的摘要</code>
+          导入候选版本。请勿导入管理员包或成员接入包。
+        </footer>
+      </div>
+    </main>
+    <dialog id="confirm" aria-labelledby="question">
+      <form id="confirm-form">
+        <h2 id="question"></h2>
+        <p id="hint"></p>
+        <code id="digest"></code>
+        <label for="verify" id="verify-text"></label>
+        <input id="verify" autocomplete="off" spellcheck="false" autofocus />
+        <div class="actions">
+          <button type="button" id="cancel">取消</button
+          ><button type="submit" class="btn" id="accept" disabled>确认</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

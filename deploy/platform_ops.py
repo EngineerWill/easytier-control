@@ -74,7 +74,16 @@ def assert_home():
         marker = HOME / ".owner"
         if not marker.is_file() or marker.is_symlink() or marker.read_text() != VERSION:
             raise Problem("安装目录已存在且不属于本项目。")
-        for name in ("data", "app", "bin", "backups", "python", "downloads", "version.json"):
+        for name in (
+            "data",
+            "app",
+            "bin",
+            "backups",
+            "python",
+            "downloads",
+            "updates",
+            "version.json",
+        ):
             path = HOME / name
             if path.is_symlink() or path.resolve() != path:
                 raise Problem("安装目录中存在重定向路径。")
@@ -177,7 +186,8 @@ def unregister():
         required("daemon-reload")
 
 
-def route_conflicts(network):
+def ipv4_routes():
+    """Return local IPv4 prefixes. They never leave the device during a preflight."""
     if WIN:
         r = check(Path(os.environ["SystemRoot"]) / "System32" / "route.exe", "PRINT", "-4")
         routes = []
@@ -199,11 +209,30 @@ def route_conflicts(network):
             for x in json.loads(r.stdout)
             if x.get("dst", "default") != "default" and x.get("type") != "broadcast"
         ]
-        if check("ip", "link", "show", "dev", "etctl0").returncode == 0:
-            raise Problem("管理接口 etctl0 已存在，请先检查。")
     if r.returncode:
         raise Problem("无法查询本机路由。")
+    return routes
+
+
+def route_conflicts(network):
+    routes = ipv4_routes()
+    if not WIN and check("ip", "link", "show", "dev", "etctl0").returncode == 0:
+        raise Problem("管理接口 etctl0 已存在，请先检查。")
     check_routes(network, routes)
+
+
+def business_route_check(cidr):
+    """An active etctl0 is expected here. Never alter host routes during a check."""
+    try:
+        target = ipaddress.IPv4Network(cidr)
+        routes = ipv4_routes()
+        if not routes:
+            return "unknown"
+        if any(old.prefixlen and target.overlaps(old) for old in routes):
+            return "conflict"
+        return "clear"
+    except (Problem, OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
+        return "unknown"
 
 
 def check_routes(network, routes):
@@ -257,8 +286,8 @@ def check_ports(checks):
             raise Problem(f"{protocol} 端口 {port} 已占用或系统禁止使用，不接管现有服务。") from e
 
 
-def mutex():
-    handle = open(HOME / "operation.lock", "a+b")
+def mutex(home=None):
+    handle = open((home or HOME) / "operation.lock", "a+b")
     try:
         if WIN:
             import msvcrt

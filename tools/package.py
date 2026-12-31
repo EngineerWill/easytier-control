@@ -117,6 +117,8 @@ def payload(osname, prefill, server=True):
             names += [
                 "lab/deployment.py",
                 "lab/onboarding.py",
+                "lab/managed.py",
+                "lab/updates.py",
                 H11,
                 "vendor/h11/LICENSE.txt",
                 "vendor/h11/README.md",
@@ -177,6 +179,14 @@ def server_zip(out, prefill=None):
         "install.sh": files[PREFIX + "tools/server-install.sh"],
         **{"app/" + k.removeprefix(PREFIX): v for k, v in files.items()},
     }
+    # Existing clients already have a runtime. A normal control-only update sends
+    # only these exact, platform-specific program bytes, never site information.
+    for system in ("linux", "windows"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as small:
+            for name in upgrade.client_files(system):
+                write_zip_item(small, upgrade.CONTROL + name, contents["app/" + name])
+        contents["app/updates/" + system + ".zip"] = buf.getvalue()
     with tempfile.TemporaryDirectory(dir=out, prefix="stage-") as t:
         path = Path(t) / SERVER_NAME
         with zipfile.ZipFile(path, "w") as z:
@@ -197,6 +207,44 @@ def server_zip(out, prefill=None):
     line = f"{digest}  {SERVER_NAME}"
     config.write(out / (SERVER_NAME + ".sha256"), line + "\n")
     return line
+
+
+def update_link(path):
+    """One small, unpersonalized bootstrap for already-installed Windows/Linux clients."""
+    files = {
+        "Enable-Updates.cmd": (
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\n"
+            'if not exist "%~dp0app\\UPDATE-LINK" (\r\n'
+            "  echo Please extract the entire package first.\r\n  pause\r\n  exit /b 2\r\n)\r\n"
+            '"%~dp0app\\install.cmd" register-cli -Pause\r\n'
+        ).encode("ascii"),
+        "enable-updates.sh": (
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            'root=$(cd -- "$(dirname -- "$0")" && pwd -P)\n'
+            'test -f "$root/app/UPDATE-LINK"\n'
+            'exec /bin/bash "$root/app/install.sh" register-cli\n'
+        ).encode("ascii"),
+        "app/UPDATE-LINK": b"1\n",
+    }
+    for name in (
+        *upgrade.RUN_FILES,
+        *upgrade.WIN_FILES,
+        *upgrade.LINUX_FILES,
+        "install.cmd",
+        "install.ps1",
+        "install.sh",
+    ):
+        src = ROOT / name
+        if src.resolve() != src or not src.is_file():
+            raise ValueError("unsafe link package source")
+        raw = src.read_bytes().replace(b"\r\n", b"\n")
+        if name.endswith((".cmd", ".ps1")):
+            raw = raw.replace(b"\n", b"\r\n")
+        files["app/" + name] = raw
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in files.items():
+            write_zip_item(archive, "EasyTier-Update-Setup/" + name, data)
+    return upgrade.digest(path)
 
 
 def client_base(path):

@@ -56,6 +56,15 @@ class ServerStartupTests(unittest.TestCase):
         self.runtime.biz.assert_called_once()
         self.rpc.assert_not_called()
 
+    def test_existing_site_can_serve_recovery_page_without_reporting_full_health(self):
+        self.runtime.server = True
+        self.runtime.jobs["biz"].poll.return_value = 7
+        self.listener.side_effect = lambda port: port != 12110
+        self.runtime.wait_server(established=True)
+        self.runtime.biz.assert_not_called()
+        self.assertFalse(self.runtime.health())
+        self.assertEqual(self.rpc.call_count, 1)
+
     def test_timeout_reports_the_unavailable_listener(self):
         self.listener.side_effect = lambda port: port != 12110
         with self.assertRaisesRegex(agent.Problem, "业务.*12110"):
