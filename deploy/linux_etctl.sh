@@ -115,7 +115,7 @@ while :; do
     fi
     echo '  4  查看运行状态'
     echo '  5  重启本机服务'
-    echo '  6  检查更新并升级'
+    echo '  6  检查更新并升级（仅正式版）'
     echo '  7  回退版本'
     echo '  8  卸载本机服务并保留备份'
     if [ -n "$admin" ] && [ -x "$admin" ]; then

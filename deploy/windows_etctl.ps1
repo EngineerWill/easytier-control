@@ -19,7 +19,7 @@ function Show-ControlMenu {
         Write-Host '  3  入网帮助'
         Write-Host '  4  查看运行状态'
         Write-Host '  5  重启本机服务'
-        Write-Host '  6  检查更新并升级'
+        Write-Host '  6  检查更新并升级（仅正式版）'
         Write-Host '  7  回退版本'
         Write-Host '  8  卸载本机服务并保留备份'
         Write-Host '  0  退出'

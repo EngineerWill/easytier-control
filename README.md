@@ -64,7 +64,7 @@ EasyTier Control · 本机管理
   3  服务器管理台（客户端显示入网帮助）
   4  查看运行状态
   5  重启本机服务
-  6  检查更新并升级
+  6  检查更新并升级（仅正式版）
   7  回退版本
   8  卸载本机服务并保留备份
   9  业务网检查与密钥修复（仅控制服务器）
@@ -214,6 +214,8 @@ py -3 -I -B .\release.py test
 ### 在线检查与回退
 
 菜单 **6** 匿名查询 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方核心](https://github.com/EasyTier/EasyTier/releases/latest) 的正式版。仅当两个正式版都可匿名读取时，才可从菜单升级。项目私有或没有可见版本时可能显示 404，原服务保持不变。无需向普通设备分发 GitHub 令牌。
+
+**要装测试分支或遇到 GitHub 限流时**，请使用[已核验的本地包](#用本地包升级)。在解压后的 `EasyTier-Server` 目录，Windows 运行 `.\app\install.cmd update -Offline`，Ubuntu 运行 `sudo bash install.sh update --offline`。这两条命令会使用随包核心 v2.7.2，升级时会短暂断网。若只想等正式版，按提示的本机时间重试 `etctl check-update` 即可。
 
 | 操作 | Ubuntu 服务器或客户端 | Windows 客户端 |
 |---|---|---|

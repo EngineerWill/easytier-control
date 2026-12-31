@@ -341,6 +341,8 @@ sudo /opt/easytier-control/bin/easytier-cli -p 127.0.0.1:16789 peer
 
 **使用私有仓库时，请直接按下方「使用本地安装包维护」升级。** 菜单 **6** 通过匿名请求检查两个 GitHub 仓库的正式版，需要两者都可见。私有项目或尚未发布正式版时可能返回 404，不会修改已装服务。不要将 GitHub 令牌写入设备配置。
 
+菜单 **6** 不跟踪测试分支。共用同一公网出口的设备会共享 [GitHub 匿名请求额度](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。出现 HTTP 403 或 429 时，若响应提供了有效的限流时间，工具会按当前设备的时区提示何时重试。不要连续重复查询。需要立即安装指定版本时，请核验本地包并使用下表中带离线参数的更新命令，确认随包核心版本适用后再执行。
+
 Ubuntu 运行 `sudo etctl`，Windows 运行 `etctl`。旧机器若尚无第 6 项，先按上文的「已安装的机器更新菜单与补全」做一次补注册。控制程序和官方核心独立编号，程序不会在后台定时升级。
 
 | 目标 | Ubuntu | Windows PowerShell |

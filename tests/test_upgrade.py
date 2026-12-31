@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from http.client import IncompleteRead
@@ -171,12 +172,84 @@ class UpgradeTests(unittest.TestCase):
         with (
             patch.object(release, "request", side_effect=error) as request,
             patch.object(u.subprocess, "run") as child,
-            self.assertRaisesRegex(config.Problem, "404.*私有.*安装包.*update"),
+            self.assertRaisesRegex(config.Problem, "404.*私有") as failure,
         ):
             u.run(self.home, "windows", prompt=Mock(side_effect=AssertionError("no prompts")))
+        self.assertIn("安装包", str(failure.exception))
+        self.assertIn(r".\app\install.cmd update -Offline", str(failure.exception))
         request.assert_called_once_with(u.API)
         child.assert_not_called()
         self.assertEqual(config.read(self.home / "version.json"), self.state)
+
+    def test_quota_exhaustion_shows_local_time_and_windows_offline_command(self):
+        error = HTTPError(
+            u.API,
+            403,
+            "do not print",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1798635661"},
+            None,
+        )
+        with (
+            patch.object(u.time, "time", return_value=1798635122),
+            patch.object(release, "request", side_effect=error) as request,
+            patch.object(release, "latest") as core,
+            patch.object(u, "download_control") as download,
+            self.assertRaises(config.Problem) as failure,
+        ):
+            u.run(self.home, "windows", prompt=Mock(side_effect=AssertionError("no prompts")))
+        message = str(failure.exception)
+        self.assertIn("EasyTier Control", message)
+        self.assertIn("HTTP 403", message)
+        self.assertIn("匿名查询额度已用完", message)
+        self.assertIn(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1798635661)), message)
+        self.assertIn(r".\app\install.cmd update -Offline", message)
+        self.assertNotIn("sudo", message)
+        self.assertNotIn("do not print", message)
+        request.assert_called_once_with(u.API)
+        core.assert_not_called()
+        download.assert_not_called()
+        self.assertEqual(config.read(self.home / "version.json"), self.state)
+        self.assertEqual([p.name for p in self.home.iterdir()], ["version.json"])
+
+    def test_core_throttle_uses_retry_after_and_linux_offline_command(self):
+        error = HTTPError("https://api.github.com/", 429, "", {"retry-after": "90"}, None)
+        with (
+            patch.object(u.time, "time", return_value=1798635122.1),
+            patch.object(u, "latest_control", return_value=self.control),
+            patch.object(release, "latest", side_effect=error) as core,
+            patch.object(u, "download_control") as download,
+            self.assertRaises(config.Problem) as failure,
+        ):
+            u.run(self.home, "linux", check_only=True)
+        message = str(failure.exception)
+        self.assertIn("EasyTier 查询失败（GitHub HTTP 429）", message)
+        self.assertIn(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1798635213)), message)
+        self.assertIn("sudo bash install.sh update --offline", message)
+        self.assertNotIn("install.cmd", message)
+        core.assert_called_once_with("linux")
+        download.assert_not_called()
+
+    def test_throttle_headers_are_optional_and_never_displayed_verbatim(self):
+        for status, headers, expected in [
+            (403, {}, "访问被拒绝"),
+            (403, {"X-RateLimit-Remaining": "25"}, "访问被拒绝"),
+            (429, None, "至少等待一分钟"),
+            (429, {"Retry-After": "invalid"}, "至少等待一分钟"),
+            (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1"}, "至少等待一分钟"),
+            (
+                403,
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9" * 5000},
+                "至少等待一分钟",
+            ),
+        ]:
+            with (
+                self.subTest(status=status, expected=expected),
+                HTTPError(u.API, status, "invalid", headers, None) as error,
+            ):
+                hint = u._retry_hint(error)
+                self.assertIn(expected, hint)
+                self.assertNotIn("invalid", hint)
+                self.assertNotIn("9" * 11, hint)
 
     def test_incomplete_http_response_leaves_no_staging_directory(self):
         with (

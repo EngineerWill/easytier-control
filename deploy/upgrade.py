@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from http.client import HTTPException
@@ -200,17 +202,50 @@ def latest_control():
     return parse_control(json.loads(blob))
 
 
-def _metadata(label, fetch):
+def _retry_hint(exc):
+    """Use GitHub's timing headers without echoing server text or retrying the request."""
+    headers = {k.lower(): str(v).strip() for k, v in (exc.headers or {}).items()}
+    exhausted = headers.get("x-ratelimit-remaining") == "0"
+    delay = headers.get("retry-after", "")
+    reset = headers.get("x-ratelimit-reset", "")
+    if exc.code == 403 and not exhausted and not delay:
+        return "访问被拒绝，请检查仓库权限和网络。"
+    reason = "匿名查询额度已用完。" if exhausted else "查询受限。"
+    now = time.time()
+    retry = 0
+    if exhausted and re.fullmatch(r"[0-9]{1,10}", reset):
+        retry = int(reset)
+    if re.fullmatch(r"[0-9]{1,10}", delay):
+        retry = max(retry, math.ceil(now) + int(delay))
+    if retry > now:
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(retry))
+            return f"{reason}请在本机时间 {when} 后重试。"
+        except (ValueError, OverflowError, OSError):
+            pass
+    return reason + "请至少等待一分钟再重试。"
+
+
+def _metadata(label, fetch, system):
     try:
         return fetch()
     except HTTPError as exc:
-        if exc.code in (403, 429):
-            raise Problem(f"{label} 查询受限，请稍后再试。未更改本机。") from None
-        if exc.code == 404:
+        exc.close()
+        if exc.code in (403, 404, 429):
+            reason = (
+                "正式版不可见，仓库可能是私有的，或尚未发布正式版。"
+                if exc.code == 404
+                else _retry_hint(exc)
+            )
+            command = (
+                r".\app\install.cmd update -Offline"
+                if system == "windows"
+                else "sudo bash install.sh update --offline"
+            )
             raise Problem(
-                f"{label} 正式版不可见（GitHub HTTP 404）。仓库可能是私有的，或尚未发布正式版。"
-                "未更改本机。请核验新版安装包，在解压后的 EasyTier-Server 目录运行 "
-                r"sudo bash install.sh update（Ubuntu）或 .\app\install.cmd update（Windows）。"
+                f"{label} 查询失败（GitHub HTTP {exc.code}）。{reason}未更改本机。\n"
+                f"如需使用随包核心 {release.BASE}，核验通用安装包后在解压的 EasyTier-Server 目录执行\n"
+                f"  {command}"
             ) from None
         raise Problem(f"{label} 查询失败，GitHub HTTP {exc.code}。未更改本机。") from None
     except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
@@ -221,9 +256,9 @@ def _metadata(label, fetch):
 
 def plan(state, system):
     """Resolve both versions before any download. Never downgrade from latest implicitly."""
-    print("正在查询两个 GitHub 仓库的正式版…", flush=True)
-    app = _metadata("EasyTier Control", latest_control)
-    core = _metadata("EasyTier", lambda: release.latest(system))
+    print("正在查询两个 GitHub 仓库的正式版。测试分支请用本地安装包。", flush=True)
+    app = _metadata("EasyTier Control", latest_control, system)
+    core = _metadata("EasyTier", lambda: release.latest(system), system)
     changes = False
     for label, old, new in (
         ("EasyTier Control", state.get("control"), app.tag),
