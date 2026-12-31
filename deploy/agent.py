@@ -166,6 +166,7 @@ class Runtime:
             import desk
             from admission import Applications
             from controller import Controller
+            from update_hub import Hub
 
             self.desk = desk
             self.apps = Applications(self.home, self.data, self.cfg, self.cli)
@@ -174,6 +175,7 @@ class Runtime:
             self.mutex = threading.Lock()
             self.control = Controller(self, tool)
             self.apps.control = self.control
+            self.apps.updates = Hub(self.home)
         else:
             self.tls = ctx_client(self.data)
             self.agent = Agent(self.data / "lease.json", self.exchange, self.change_lease)
@@ -543,9 +545,29 @@ class Runtime:
                 elif kind == "RENEW_PORT":
                     msg = json.loads(await asyncio.wait_for(r.readline(), 8))
                     try:
+                        update = msg["action"] == "site-update"
                         response = await asyncio.to_thread(
-                            self.authorize, auth, fp, src, msg["action"], msg["claimed"]
+                            self.authorize,
+                            auth,
+                            fp,
+                            src,
+                            "confirm" if update else msg["action"],
+                            msg["claimed"],
                         )
+                        if update and response["state"] == "confirmed":
+                            current = Authority(self.cli, auth.path).record
+                            if (
+                                current.enabled is not True
+                                or current.active != msg["claimed"]
+                                or current.identity != fp
+                                or current.address != src
+                                or current.group not in ("admins", "ordinary")
+                            ):
+                                raise Refused("inactive device")
+                            info = read(auth.path.parent / "identity.json")
+                            admin = current.group == "admins" and info["admin"] is True
+                            await self.apps.updates.deliver(w, admin, msg)
+                            return
                         if response["state"] == "confirmed" and "report" in msg:
                             response["control"] = self.control.report(auth, msg["report"])
                         if response["state"] == "confirmed" and msg.get("preflight") is True:
@@ -681,7 +703,14 @@ class Runtime:
                 self.biz()
             check_at = 0
             tick_at = time.monotonic() + 4
+            cache_at = time.monotonic() + 60
             while not self.stop.is_set():
+                if self.server and time.monotonic() >= cache_at:
+                    cache_at = time.monotonic() + 60
+                    try:
+                        self.apps.updates.schedule(automatic=True)
+                    except (OSError, ValueError, KeyError, TypeError, Problem):
+                        log("更新缓存暂不可用，保留当前发布和管理连接。")
                 for name, launch in [("mgmt", self.mgmt), ("biz", self.biz)] + (
                     [("web", self.web)] if self.server else []
                 ):

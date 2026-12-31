@@ -4,18 +4,32 @@
 
 支持 Ubuntu 22.04 / 24.04 x86_64 服务器，Windows x64 和 Ubuntu x86_64 客户端。可和旧版单网 EasyTier 并行试用。新部署使用独立目录、端口、证书和服务名，不覆盖旧节点。
 
-[GitHub 正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新与回退](#版本选择与回退) · [查看节点](#查看节点) · [业务网排障](#业务网检查与密钥修复) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
+[GitHub 正式版](https://github.com/EngineerWill/easytier-control/releases/latest) · [快速部署](#安装入口) · [更新中心](#通过管理网发布升级) · [本地升级与回退](#版本选择与回退) · [查看节点](#查看节点) · [业务网排障](#业务网检查与密钥修复) · [部署指南](docs/deploy.md) · [Windows 独立模式](vendor/easytier/windows/README.md) · [设备审批](#ssh-终端管理台) · [隔离测试](#隔离验证)
 
-## 管理网运维预览
+## 通过管理网发布升级
 
-本分支为 **v1.1.0 本地试验版**。GitHub 上的 v1.0.2 正式版不包含本页功能。请先在隔离站点验证，保留独立 SSH 或云控制台，不要把测试包直接覆盖到生产环境。
+**v1.2.0 试验版。** 服务器自动缓存，管理员决定谁能获取，设备使用者在本机确认安装。先用测试站点和一台非关键设备验证，保留独立 SSH 或云控制台。旧版 v1.0.x、v1.1.0 客户端首次使用前需要更新一次维护入口。
+
+| 步骤 | 操作 |
+|---|---|
+| 1. 更新服务器 | 已部署的 Ubuntu 服务器先备份，再进入新版通用包解压出的 `EasyTier-Server`，执行 `sudo bash install.sh update --offline`。沿用原站点和授权，不必重新填写模板。全新站点看[安装入口](#安装入口) |
+| 2. 准备候选版本 | 登录[网络控制台](https://10.240.61.1:12443/)，在同一浏览器打开[更新中心](https://10.240.61.1:12445/updates)。初次可以直接选「本站安装包」。也可用服务器 `sudo etctl` 菜单 **10** |
+| 3. 接入旧客户端 | 从更新中心下载 `EasyTier-Update-Setup.zip`，核对摘要并完整解压。Windows 双击 `Enable-Updates.cmd`，Ubuntu 执行 `sudo bash enable-updates.sh`。本步骤不重启服务。新装的 v1.2.0 客户端跳过这一步 |
+| 4. 管理员试用 | 选一个候选版本，点「管理员试用」并输入 `TRIAL`。在管理员电脑重新打开终端运行 `etctl`，选 **6**，确认目标并输入 `UPDATE`。检查管理网和业务网，查看更新中心的设备版本 |
+| 5. 向全体发布 | 测试通过后点「向全体发布」，输入 `PUBLISH`。所有仍有管理网授权的客户端和服务器本机都可用菜单 **6** 检查和安装。Linux 使用 `sudo etctl`。发布不会强制设备重启 |
+
+只升级控制程序时，客户端优先复用通过校验的本地核心，只下载对应平台的控制程序。缓存缺失或损坏会从管理网补取。**下载前后管理连接必须可用**，全部文件到齐、校验通过后才短暂重启双网。业务网故障不影响管理网可达时的下载。
+
+[更新中心操作与故障处理](docs/deploy.md#通过管理网分发升级包) · [发布流程与信任边界](docs/design.md#更新中心)
+
+## 管理网运维
 
 1. 在指定管理员设备上登录 [网络控制台](https://10.240.61.1:12443/)，用同一浏览器打开 [业务管理](https://10.240.61.1:12445/network)。修改过管理地址时，请使用实际地址。原来的设备审批页也有入口。
 2. 查看各设备的管理回报、分配地址、实际业务 IP 和对端情况。业务断开时可以指定一台在线设备重新同步或重启业务实例，也可单独重启公网中继。
 3. 用「换业务密钥」生成随机密钥，或用「更换网段」让在线终端检查路由。原生网页的本站业务网设置也经过相同校验。管理网络、邻居授权和业务配置分别维护。
 4. 先查看实际连通性，再决定是否回退。配置变更会造成短暂业务中断，设备离线时不会立即生效。详情见[管理网运维说明](docs/deploy.md#通过管理网维护业务网络)。
 
-只想看操作流程时，在项目目录运行 `python3 -I -B tools/management_preview.py`，打开 `dist/preview/EasyTier-Control-Demo.html`。演示页使用虚构设备，禁用网络请求，刷新即可重置。
+只想看操作流程时，在项目目录运行 `python3 -I -B tools/management_preview.py`，打开 `dist/preview/EasyTier-Updates-Demo.html` 试用更新中心，或打开 `dist/preview/EasyTier-Control-Demo.html` 体验业务管理。两页都使用虚构设备，禁用网络请求，刷新即可重置。
 
 ## 安装入口
 
@@ -64,10 +78,11 @@ EasyTier Control · 本机管理
   3  服务器管理台（客户端显示入网帮助）
   4  查看运行状态
   5  重启本机服务
-  6  检查更新并升级（仅正式版）
+  6  检查本站更新并升级
   7  回退版本
   8  卸载本机服务并保留备份
   9  业务网检查与密钥修复（仅控制服务器）
+ 10  更新中心（缓存、试用、发布，仅控制服务器）
   0  退出
 ```
 
@@ -202,7 +217,7 @@ py -3 -I -B .\release.py test
 
 ### 用本地包升级
 
-**私有仓库优先用已核验的本地包。** 先备份站点并保留独立的 SSH 或云控制台连接。将新版通用服务器 ZIP 解压到新目录，进入 `EasyTier-Server`。不必填写新模板，也不用重新申请身份。先升级服务器并核对两张网的节点，再逐台升级客户端。
+**服务器首次采用更新中心或管理网不可达时，用已核验的本地包。** 先备份站点并保留独立的 SSH 或云控制台连接。将新版通用服务器 ZIP 解压到新目录，进入 `EasyTier-Server`。不必填写新模板，也不用重新申请身份。先升级服务器并核对两张网的节点，再逐台升级客户端。
 
 | 升级哪台机器 | 在这台机器上执行 |
 |---|---|
@@ -213,9 +228,9 @@ py -3 -I -B .\release.py test
 
 ### 在线检查与回退
 
-菜单 **6** 匿名查询 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 官方核心](https://github.com/EasyTier/EasyTier/releases/latest) 的正式版。仅当两个正式版都可匿名读取时，才可从菜单升级。项目私有或没有可见版本时可能显示 404，原服务保持不变。无需向普通设备分发 GitHub 令牌。
+菜单 **6** 和 `etctl update` 都只读本站的发布记录。管理网不可用或没有批准的版本时保留现有程序。服务器默认每 6 小时同步 [EasyTier Control](https://github.com/EngineerWill/easytier-control/releases/latest) 和 [EasyTier 核心](https://github.com/EasyTier/EasyTier/releases/latest) 正式版，遇到访问限制时保留现有发布。测试分支可手工导入无凭据通用包。
 
-**要装测试分支或遇到 GitHub 限流时**，请使用[已核验的本地包](#用本地包升级)。在解压后的 `EasyTier-Server` 目录，Windows 运行 `.\app\install.cmd update -Offline`，Ubuntu 运行 `sudo bash install.sh update --offline`。这两条命令会使用随包核心 v2.7.2，升级时会短暂断网。若只想等正式版，按提示的本机时间重试 `etctl check-update` 即可。
+首次安装和手工运行本地完整包仍可按原设置查询官方核心。需要全程离线时使用 `-Offline` 或 `--offline`。菜单 **7** 只在本机执行回退，适合升级后遇到兼容问题的设备。
 
 | 操作 | Ubuntu 服务器或客户端 | Windows 客户端 |
 |---|---|---|

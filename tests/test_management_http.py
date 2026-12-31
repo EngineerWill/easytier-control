@@ -97,6 +97,32 @@ class ManagementHTTP(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"not-for-output", body)
         self.apps.control.action.assert_called_once_with(self.web, command)
 
+    async def test_update_center_requires_the_site_session_origin_and_header(self):
+        self.apps.updates = Mock()
+        self.apps.updates.snapshot.return_value = {"choices": []}
+        path = "/api/updates"
+        with patch.object(desk, "logged_in", return_value=False):
+            self.assertEqual((await self.request(target=path, method="GET"))[0], 401)
+            self.assertEqual((await self.request(target=path))[0], 401)
+            self.assertEqual(
+                (await self.request(target="/updates/setup.zip", method="GET"))[0], 401
+            )
+        self.apps.updates.link_download.assert_not_called()
+        self.apps.updates.link_download.return_value = b"test-link"
+        status, raw = await self.request(target="/updates/setup.zip", method="GET")
+        self.assertEqual(status, 200)
+        self.assertIn(b'filename="EasyTier-Update-Setup.zip"', raw)
+        self.assertTrue(raw.endswith(b"test-link"))
+        self.assertEqual((await self.request(target=path, csrf=False))[0], 403)
+        self.assertEqual((await self.request(target=path, origin=False))[0], 403)
+        self.apps.updates.change.assert_not_called()
+        self.apps.updates.snapshot.assert_not_called()
+        self.assertEqual((await self.request(target=path, method="GET"))[0], 200)
+        self.apps.updates.snapshot.assert_called_once_with(self.apps.control)
+        request = {"action": "refresh"}
+        self.assertEqual((await self.request(target=path, data=request))[0], 200)
+        self.apps.updates.change.assert_called_once_with(request)
+
     async def test_errors_never_echo_unexpected_exception_data(self):
         self.apps.control.action.side_effect = RuntimeError("private example")
         status, raw = await self.request()

@@ -41,7 +41,7 @@ EasyTier Control · Windows x64
   install.cmd register-cli              注册或修复系统命令
   install.cmd certificate               核对 CA 并导入当前用户的管理员证书
   etctl                                 打开菜单，6 检查并升级，7 回退，8 卸载
-  etctl check-update                    只检查 EasyTier Control 和核心的正式版
+  etctl check-update                    只查询本站已发布的控制程序和核心版本
   etctl doctor --json                   只读双网诊断
   install.cmd official -Help            独立模式，File / Remote / CLI / 服务名 / 代理
   install.ps1 -Version stable           独立安装原生程序，可加 -InstallDir
@@ -218,7 +218,14 @@ try {
     }
     if ($Action -eq 'certificate') { $null=Import-AdminCredentials }
     else {
-        Expand-ControlPython $pythonDir
+        if ($Action -eq 'register-cli' -and (Test-Path -LiteralPath (Join-Path $resources 'UPDATE-LINK') -PathType Leaf)) {
+            $runtime=Join-Path $pythonDir 'python.exe'
+            if (!(Test-Path -LiteralPath $runtime -PathType Leaf) -or
+                ((Get-Item -LiteralPath $pythonDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                ((Get-Item -LiteralPath $runtime -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw '现有客户端运行时不可用，请使用完整安装包更新。'
+            }
+        } else { Expand-ControlPython $pythonDir }
         $params=@('-I','-B','-u','-X','utf8',(Join-Path $resources 'deploy\setup.py'),$Action.ToLowerInvariant())
         if ($Action -eq 'client') {
             if (!$autoJoin) { $params+=@('--config',(Get-Item -LiteralPath $Config).FullName) }

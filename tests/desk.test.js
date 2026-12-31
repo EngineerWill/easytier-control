@@ -68,7 +68,8 @@ const snapshot = {
 const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 
 async function openDesk(first = response(snapshot), network = false) {
-  const markup = network ? asset("network.html") : html;
+  const panel = network === "updates" ? "updates" : "network";
+  const markup = network ? asset(panel + ".html") : html;
   const elements = Object.fromEntries(
     [...markup.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, element("div")]),
   );
@@ -87,7 +88,7 @@ async function openDesk(first = response(snapshot), network = false) {
     querySelectorAll: () => [page.web],
     addEventListener() {},
   };
-  await runInNewContext(network ? asset("network.js") : source, {
+  await runInNewContext(network ? asset(panel + ".js") : source, {
     document,
     URL,
     AbortController,
@@ -332,4 +333,87 @@ test("key mismatch offers controlled recovery without exposing a secret", async 
   });
   assert.equal(page["restore-key"].hidden, true);
   assert.equal(page.key.textContent, "已对齐");
+});
+
+const bundle = {
+  id: "a".repeat(64),
+  source: "本站安装包",
+  control: "v1.2.0",
+  core: "v2.7.2",
+  digest: "b".repeat(64),
+  size: 87000000,
+  coreDigests: { windows: "c".repeat(64), linux: "d".repeat(64) },
+  clientSizes: { windows: 230000, linux: 212000 },
+  clientDigests: { windows: "e".repeat(64), linux: "f".repeat(64) },
+};
+const trial = { ...bundle, id: "e".repeat(64), control: "v1.2.1", source: "手工导入" };
+const versions = {
+  revision: "signed-revision",
+  offline: false,
+  syncing: false,
+  checked: 1,
+  next: 2,
+  message: "缓存完成",
+  choices: [bundle, trial],
+  current: { id: bundle.id, issued: 1 },
+  trial: null,
+  previous: null,
+  devices: [
+    { admin: true, name: "ops", fresh: true, control: "v1.2.1", core: "v2.7.2" },
+    { admin: false, name: "pc", fresh: true, control: "v1.2.0", core: "v2.7.2" },
+    { admin: false, name: "sleeping", fresh: false, control: "v1.2.0", core: "v2.7.2" },
+  ],
+};
+
+test("trial is a separate approval with an exact release and revision", async () => {
+  const page = await openDesk(response(versions), "updates");
+  assert.equal(page.calls[0].path, "/api/updates");
+  assert.match(page.progress.textContent, /1 \/ 3/);
+  assert.equal(page.buttons().length, 2);
+  page.buttons()[0].onclick();
+  enter(page, "PUBLISH");
+  await submit(page);
+  await page.poll();
+  assert.equal(page.calls.length, 1);
+  enter(page, "TRIAL");
+  page.replies.push(
+    response({ ok: true }),
+    response({ ...versions, trial: { id: trial.id, issued: 3 } }),
+  );
+  await submit(page);
+  assert.deepEqual(JSON.parse(page.calls[1].body), {
+    action: "trial",
+    confirm: "TRIAL",
+    id: trial.id,
+    revision: versions.revision,
+  });
+  assert.match(page.progress.textContent, /2 \/ 3/);
+  assert.equal(page.current.textContent, "v1.2.0");
+  assert.equal(page.trial.textContent, "v1.2.1");
+  page.pendingOnly.checked = true;
+  page.pendingOnly.onchange();
+  assert.equal(page.devices.children.length, 1);
+});
+
+test("no accidental publication on sync, cancel, rejected revision or expired session", async () => {
+  const page = await openDesk(response(versions), "updates");
+  page.buttons()[1].onclick();
+  page.cancel.onclick();
+  assert.equal(page.calls.length, 1);
+  page.replies.push(response({ ok: true }), response(versions));
+  await page.syncNow.onclick();
+  assert.deepEqual(JSON.parse(page.calls[1].body), { action: "refresh" });
+  page.buttons()[1].onclick();
+  enter(page, "PUBLISH");
+  page.replies.push(response({ message: "版本列表已变化" }, 409), response(versions));
+  await submit(page);
+  assert.match(page.notice.textContent, /版本列表/);
+  assert.equal(page.current.textContent, "v1.2.0");
+  page.replies.push(response({}, 401));
+  await page.refresh.onclick();
+  assert.equal(page.login.hidden, false);
+  assert.equal(page.workspace.hidden, true);
+  assert.equal(page.rows.children.length, 0);
+  assert.equal(page.devices.children.length, 0);
+  assert.equal(page.calls.filter((c) => c.method === "POST").length, 2);
 });

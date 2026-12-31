@@ -19,7 +19,7 @@ function Show-ControlMenu {
         Write-Host '  3  入网帮助'
         Write-Host '  4  查看运行状态'
         Write-Host '  5  重启本机服务'
-        Write-Host '  6  检查更新并升级（仅正式版）'
+        Write-Host '  6  检查本站更新并升级'
         Write-Host '  7  回退版本'
         Write-Host '  8  卸载本机服务并保留备份'
         Write-Host '  0  退出'
@@ -247,7 +247,7 @@ EasyTier Control · Windows
   etctl biz -o json peer             原生 CLI 参数，mgmt 和 biz 均支持
   etctl start / stop / restart       管理 EasyTierControl 服务（需管理员权限）
   etctl version                      查看 CLI 版本
-  etctl check-update                 只查询两个仓库的正式版
+  etctl check-update                 只查询本站已发布版本
   etctl update                       检查更新，确认后升级
   etctl rollback / uninstall         回退版本 / 卸载并保留备份
   配置证书请在安装包中运行 install.cmd certificate

@@ -96,6 +96,8 @@ def make_pki(folder, name, usage):
             ext = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
             if usage == "client":
                 ext += "extendedKeyUsage=clientAuth\n"
+            elif usage == "codeSigning":
+                ext += "extendedKeyUsage=codeSigning\n"
             else:
                 ext += (
                     "extendedKeyUsage=serverAuth\nsubjectAltName=IP:"

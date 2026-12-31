@@ -35,6 +35,7 @@ RUN_FILES = (
     "lab/renewal.py",
     ENTRY,
     "deploy/upgrade.py",
+    "deploy/site_updates.py",
     "deploy/config.py",
     "deploy/platform_ops.py",
     "deploy/agent.py",
@@ -48,9 +49,10 @@ WIN_FILES = (
     "deploy/windows_commands.py",
     "deploy/windows_etctl.ps1",
     "deploy/windows_preflight.py",
+    "deploy/verify_update.ps1",
 )
 LINUX_FILES = ("deploy/linux_commands.py", "deploy/linux_etctl.sh")
-SERVER_MAINTENANCE = ("deploy/admin_packages.py", "deploy/business.py")
+SERVER_MAINTENANCE = ("deploy/admin_packages.py", "deploy/business.py", "deploy/update_hub.py")
 SERVER_FILES = (
     "tools/package.py",
     "tools/server-install.sh",
@@ -68,6 +70,9 @@ SERVER_FILES = (
     "deploy/desk/network.html",
     "deploy/desk/network.css",
     "deploy/desk/network.js",
+    "deploy/desk/updates.html",
+    "deploy/desk/updates.css",
+    "deploy/desk/updates.js",
 )
 
 
@@ -259,24 +264,34 @@ def plan(state, system):
     print("正在查询两个 GitHub 仓库的正式版。测试分支请用本地安装包。", flush=True)
     app = _metadata("EasyTier Control", latest_control, system)
     core = _metadata("EasyTier", lambda: release.latest(system), system)
+    return compare(state, app, core, "GitHub")
+
+
+def compare(state, app, core, source):
     changes = False
     for label, old, new in (
         ("EasyTier Control", state.get("control"), app.tag),
         ("EasyTier 核心", state["version"], core.tag),
     ):
-        print(f"{label}    本机 {old or '旧版（无版本记录）'}    GitHub {new}", flush=True)
+        print(f"{label}    本机 {old or '旧版（无版本记录）'}    {source} {new}", flush=True)
         if old and release.version(tag(old)) > release.version(tag(new)):
-            raise Problem("本机版本高于公开版本，已阻止自动降级。")
+            raise Problem(f"本机 {label} 高于{source}版本，已阻止自动降级。")
         changes |= old != new
     if core.tag == state["version"] and state.get("digest") != core.digest:
         raise Problem("同版本核心摘要发生变化，已停止。")
     if not changes:
-        print("两个组件均已是最新正式版，无需重启。")
+        print(f"两个组件均与{source}版本一致，无需重启。")
         return None
     return app, core
 
 
-def validate_zip(bundle, expected):
+def client_files(system):
+    if system not in ("linux", "windows"):
+        raise ValueError("unsupported client")
+    return RUN_FILES + (WIN_FILES if system == "windows" else LINUX_FILES)
+
+
+def validate_zip(bundle, expected, *, client=None):
     """Validate the archive before extracting any file or starting the staged installer."""
     if bundle.stat().st_size != expected.size or digest(bundle) != expected.digest:
         raise Problem("通用程序包 SHA-256 或长度校验失败。")
@@ -314,6 +329,14 @@ def validate_zip(bundle, expected):
             if name.startswith(CONTROL) and _site_file(path):
                 raise Problem("通用程序包混入站点配置或凭据。")
             seen.add(name.casefold())
+        if client:
+            required = {CONTROL + f for f in client_files(client)}
+            names = {item.filename for item in entries if item.file_size}
+            if names != required or len(names) != len(entries):
+                raise Problem("客户端升级包平台不符或文件清单异常。")
+            if z.read(CONTROL + "VERSION").decode("ascii").strip() != expected.tag or z.testzip():
+                raise Problem("客户端升级包版本或内容不符。")
+            return
         required = {
             CONTROL + f
             for f in (
@@ -358,7 +381,12 @@ def _site_file(path):
 def download_control(package, folder):
     path = folder / ASSET
     release.download_file(package.url, package.size, path)
-    validate_zip(path, package)
+    return extract_control(package, folder)
+
+
+def extract_control(package, folder, *, client=None):
+    path = folder / ASSET
+    validate_zip(path, package, client=client)
     with zipfile.ZipFile(path) as z:
         for entry in z.infolist():
             # Only install application files. Never use the template as site configuration.
@@ -396,20 +424,23 @@ def approved(home, root, system):
     return core
 
 
-def run(home, system, check_only=False, *, prompt=input):
+def run(home, system, check_only=False, *, prompt=input, source=None):
     file = home / "version.json"
     stamp = digest(file)
     current = read(file)
-    remote = plan(current, system)
+    remote = source.plan(current) if source else plan(current, system)
     if remote is None:
         return
     if check_only:
         print("有新版本可用。运行 etctl update（Ubuntu 加 sudo）或在菜单按 6。未下载程序。")
         return
     control, core = remote
-    print(
-        f"将下载已核验来源的通用程序包（{control.size / 1048576:.1f} MiB），备份并短暂重启本机服务。"
+    size = (
+        source.transfer_size(control, core)
+        if source
+        else control.size + (core.size if core.tag != release.BASE else 0)
     )
+    print(f"将获取并核验安装文件（{size / 1048576:.1f} MiB），备份并短暂重启本机双网。")
     if prompt("输入 UPDATE 确认升级，回车取消 ") != "UPDATE":
         print("已取消，未修改本机。")
         return
@@ -419,20 +450,31 @@ def run(home, system, check_only=False, *, prompt=input):
     with tempfile.TemporaryDirectory(dir=home, prefix="release-") as tmp:
         folder = Path(tmp)
         try:
-            package = download_control(control, folder)
+            package = (
+                source.stage(control, core, folder) if source else download_control(control, folder)
+            )
         except DOWNLOAD_ERRORS as exc:
             raise Problem(f"未能下载或验证通用包（{type(exc).__name__}），保留原服务。") from None
         save(
             folder / "approved.json",
             dict(
-                state=stamp, control=control.tag, core=core.tag, digest=core.digest, size=core.size
+                site=bool(source),
+                state=stamp,
+                control=control.tag,
+                core=core.tag,
+                digest=core.digest,
+                size=core.size,
             ),
         )
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-u", "-X", "utf8", str(package / ENTRY), "apply-release"],
-            cwd=folder,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+        result = run_installer(package, folder)
         if result.returncode:
             raise Problem("升级未完全成功，请查看上方信息并用 etctl status 核实。")
+
+
+def run_installer(package, folder):
+    return subprocess.run(
+        [sys.executable, "-I", "-B", "-u", "-X", "utf8", str(package / ENTRY), "apply-release"],
+        cwd=folder,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )

@@ -182,6 +182,8 @@ class Node:
     def start(self, name, args, extra=None):
         if name in self.jobs:
             raise RuntimeError("duplicate test process")
+        if name == "service" and os.getpid() != 1:
+            raise RuntimeError("A private test PID namespace is required")
         path = self.dir / name
         path.mkdir(exist_ok=True)
         log = open(self.dir / (name + ".log"), "ab")
@@ -198,13 +200,48 @@ class Node:
         if extra:
             env.update(extra)
         self.jobs[name] = sp.Popen(
-            self.cmd(*args), cwd=path, env=env, stdout=log, stderr=log, stdin=sp.DEVNULL
+            self.cmd(*args),
+            cwd=path,
+            env=env,
+            stdout=log,
+            stderr=log,
+            stdin=sp.DEVNULL,
+            start_new_session=name == "service",
         )
+
+    @staticmethod
+    def _stop_service(p):
+        """Mirror the test unit's TimeoutStopSec=60 and KillMode=mixed."""
+        if os.getpid() != 1 or p.pid <= 1 or p.pid == os.getpgrp():
+            raise RuntimeError("Refusing to stop a group outside the isolated lab")
+        if p.poll() is None:
+            p.terminate()
+            with contextlib.suppress(sp.TimeoutExpired):
+                p.wait(timeout=60)
+        # The private session belongs only to this mock unit. A dead supervisor
+        # can leave its cores holding the same RPC ports during an upgrade.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait(timeout=5)
+
+        def reaped():
+            while True:
+                try:
+                    pid, _ = os.waitpid(-p.pid, os.WNOHANG)
+                except ChildProcessError:
+                    return True
+                if pid == 0:
+                    return False
+
+        wait(reaped, 5, "orphaned processes in the simulated service")
 
     def stop(self, name):
         if name not in self.jobs:
             return
         p = self.jobs.pop(name)
+        if name == "service":
+            self._stop_service(p)
+            return
         if p.poll() is None:
             p.send_signal(signal.SIGINT)
             try:

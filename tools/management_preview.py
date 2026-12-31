@@ -8,13 +8,12 @@ DESK = ROOT / "deploy" / "desk"
 OUTPUT = ROOT / "dist" / "preview" / "EasyTier-Control-Demo.html"
 
 
-def render():
-    html = (DESK / "network.html").read_text(encoding="utf8")
-    html = html.replace("__NATIVE_PORT__", "12443").replace(
-        "<title>业务管理", "<title>离线演示 · 业务管理"
-    )
-    html = html.replace('<script defer src="/network.js"></script>', "")
-    for name in ("style.css", "network.css"):
+def render(page="network"):
+    updates = page == "updates"
+    html = (DESK / f"{page}.html").read_text(encoding="utf8")
+    html = html.replace("__NATIVE_PORT__", "12443").replace("<title>", "<title>离线演示 · ")
+    html = html.replace(f'<script defer src="/{page}.js"></script>', "")
+    for name in ("style.css", "network.css", "updates.css"):
         css = (DESK / name).read_text(encoding="utf8")
         html = html.replace(
             f'<link rel="stylesheet" href="/{name}" />', "<style>" + css + "</style>"
@@ -41,8 +40,16 @@ def render():
         .demo-box p {font-size:13px;color:#37655d}.demo-box button{font-weight:600;color:#06554e}
       </style>""",
     )
-    script = (ROOT / "tools/demo.js").read_text(encoding="utf8")
-    source = (DESK / "network.js").read_text(encoding="utf8")
+    if updates:
+        html = html.replace('href="/updates/setup.zip"', 'aria-disabled="true"')
+        html = html.replace(
+            "可模拟密钥不一致，或用 10.126.126.0/24 测试路由冲突。切换网段可试 10.88.20.0/24。",
+            "先试用候选版本，再模拟设备本机确认升级。所有版本、摘要和设备均为示例。",
+        ).replace('id="break">模拟密钥不一致', 'id="apply-demo">模拟设备确认升级')
+    script = (ROOT / "tools" / ("updates_demo.js" if updates else "demo.js")).read_text(
+        encoding="utf8"
+    )
+    source = (DESK / f"{page}.js").read_text(encoding="utf8")
     return html.replace(
         "</body>", "<script>\n(()=>{\n" + script + "\n" + source + "\n})();\n</script></body>"
     )
@@ -52,5 +59,11 @@ if __name__ == "__main__":
     OUTPUT.parent.mkdir(exist_ok=True, parents=True)
     if OUTPUT.resolve() != OUTPUT:
         raise SystemExit("Unexpected output path")
-    OUTPUT.write_text(render(), encoding="utf8", newline="\n")
-    print(OUTPUT)
+    for page, dest in (
+        ("network", OUTPUT),
+        ("updates", OUTPUT.with_name("EasyTier-Updates-Demo.html")),
+    ):
+        if dest.resolve() != dest:
+            raise SystemExit("Unexpected output path")
+        dest.write_text(render(page), encoding="utf8", newline="\n")
+        print(dest)

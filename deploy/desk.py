@@ -29,6 +29,9 @@ ASSETS = {
     "/network": ("network.html", "text/html; charset=utf-8"),
     "/network.css": ("network.css", "text/css; charset=utf-8"),
     "/network.js": ("network.js", "application/javascript; charset=utf-8"),
+    "/updates": ("updates.html", "text/html; charset=utf-8"),
+    "/updates.css": ("updates.css", "text/css; charset=utf-8"),
+    "/updates.js": ("updates.js", "application/javascript; charset=utf-8"),
 }
 
 
@@ -171,12 +174,21 @@ async def dispatch(apps, req, body, admin):
         return 200, await asyncio.to_thread(apps.snapshot)
     if req.method == b"GET" and path == "/api/control":
         return 200, await asyncio.to_thread(apps.control.view, session(apps, headers))
+    if req.method == b"GET" and path == "/api/updates":
+        return 200, await asyncio.to_thread(apps.updates.snapshot, apps.control)
+    if req.method == b"GET" and path == "/updates/setup.zip":
+        return 200, ("application/zip", await asyncio.to_thread(apps.updates.link_download))
     if req.method == b"GET" and path == "/download":
         try:
             return 200, await asyncio.to_thread(apps.download)
         except OSError:
             return 503, {}
-    if req.method != b"POST" or path not in ("/api/decision", "/api/rotate", "/api/control"):
+    if req.method != b"POST" or path not in (
+        "/api/decision",
+        "/api/rotate",
+        "/api/control",
+        "/api/updates",
+    ):
         return 404, {}
     if (
         headers.get(b"origin") != ("https://" + host).encode()
@@ -187,7 +199,9 @@ async def dispatch(apps, req, body, admin):
     msg = json.loads(body)
     if not isinstance(msg, dict):
         return 400, {}
-    if path == "/api/control":
+    if path == "/api/updates":
+        await asyncio.to_thread(apps.updates.change, msg)
+    elif path == "/api/control":
         await asyncio.to_thread(apps.control.action, session(apps, headers), msg)
     elif path == "/api/decision":
         await asyncio.to_thread(
@@ -229,6 +243,10 @@ async def respond(conn, writer, status, result):
     try:
         if isinstance(result, tuple):
             mime, raw = result
+            if mime == "application/zip":
+                headers.append(
+                    ("Content-Disposition", 'attachment; filename="EasyTier-Update-Setup.zip"')
+                )
         elif isinstance(result, dict):
             mime = "application/json; charset=utf-8"
             raw = json.dumps(result, ensure_ascii=False).encode()

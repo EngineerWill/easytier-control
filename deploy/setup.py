@@ -19,6 +19,7 @@ import authority
 import config
 import join
 import platform_ops as host
+import site_updates
 import upgrade
 from agent import tool
 from config import LOOPBACK, VERSION, Problem, read, save, write
@@ -150,6 +151,8 @@ def server_packager():
 
 
 def write_portal(app):
+    import update_hub
+
     package = server_packager()
     for name in (
         "desk.py",
@@ -161,14 +164,30 @@ def write_portal(app):
         "etctl.py",
         "terminal.py",
         "admin_packages.py",
+        "update_hub.py",
+        "site_updates.py",
+        "upgrade.py",
     ):
         shutil.copyfile(HERE / name, app / name)
+    shutil.copyfile(REPO / "release.py", app / "release.py")
     (app / "etctl.py").chmod(0o700)
     (app / "desk").mkdir()
-    for name in ("index.html", "style.css", "desk.js", "network.html", "network.css", "network.js"):
+    for name in (
+        "index.html",
+        "style.css",
+        "desk.js",
+        "network.html",
+        "network.css",
+        "network.js",
+        "updates.html",
+        "updates.css",
+        "updates.js",
+    ):
         shutil.copyfile(HERE / "desk" / name, app / "desk" / name)
     shutil.copyfile(REPO / package.H11, app / "h11.whl")
     package.client_base(app / "join-base.zip")
+    write(app / "update-link.sha256", package.update_link(app / "update-link.zip"))
+    update_hub.install_seed(app, package)
     write(app / "source.sha256", package.server_build())
 
 
@@ -289,8 +308,6 @@ def new_job():
 
 def keep_baseline(pkg):
     """Make a later offline core fallback available even after deleting the installer."""
-    if pkg.tag == release.BASE:
-        return
     baseline = release.baseline(pkg.system)
     bundled = REPO / "vendor" / "easytier" / baseline.tag / baseline.name
     path = HOME / "downloads" / baseline.digest / baseline.name
@@ -493,6 +510,9 @@ def show_status():
         print(f"管理网页 https://{cfg['MGMT_IP']}:{cfg['HTTPS_PORT']}  仅限指定设备")
         print("账号信息仅保存在 " + str(data / "admin-login.txt"))
         print(f"设备审批 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/  登录管理网页后打开。")
+        print(
+            f"更新中心 https://{cfg['MGMT_IP']}:{config.DESK_PORT}/updates  或 sudo etctl updates"
+        )
         import admin_packages
 
         member = HOME / "downloads" / "EasyTier-Join.zip"
@@ -561,12 +581,19 @@ def apply_release(state):
     release.CACHE = HOME / "downloads"
     if pkg.tag == release.BASE:
         archive = REPO / "vendor" / "easytier" / pkg.tag / pkg.name
+    elif read(REPO.parent.parent / "approved.json").get("site") is True:
+        archive = REPO.parent.parent / "core.zip"
+        cached = release.CACHE / pkg.digest / pkg.name
+        if cached.resolve() != cached:
+            raise Problem("核心缓存目录含重定向路径。")
+        if not cached.is_file() or upgrade.digest(cached) != pkg.digest:
+            write(cached, release.read_archive(pkg, archive))
     else:
         print("下载并校验 EasyTier 核心 " + pkg.tag, flush=True)
         archive = release.download(pkg)
     release.check_archive(pkg, archive)
     install_candidate(pkg, archive, state["role"], None, True)
-    print("已安装确认的正式版，服务启动检查通过。")
+    print("已安装本机确认的版本，服务启动检查通过。")
     finish_install(state["role"])
 
 
@@ -648,15 +675,22 @@ def manage(args):
     state = read(data / "settings.json")
     if action == "register-cli":
         check_local_version()
+        link_only = (REPO / "UPDATE-LINK").is_file()
+        if link_only and state["role"] != "client":
+            raise Problem("接入工具只用于已有客户端。请用通用服务器包升级控制服务器。")
         upgrade.install_runner(REPO, HOME / "app", state["role"] == "server", WIN)
-        existing_meta = read(HOME / "version.json")
-        if existing_meta.get("version") != release.BASE:
+        if not link_only:
+            existing_meta = read(HOME / "version.json")
             keep_baseline(
                 release.Package(
                     "windows" if WIN else "linux", existing_meta["version"], existing_meta["digest"]
                 )
             )
         sync_commands(state["role"], required=True)
+        if link_only:
+            print(
+                "已更新本机维护入口，运行中的服务未重启。请在新终端用 etctl 菜单 6 检查本站发布。"
+            )
         return
     if action == "status":
         show_status()
@@ -819,6 +853,8 @@ def main():
     ap.add_argument("--ip")
     ap.add_argument("--label", help="通用包申请时显示的设备名称，默认使用电脑名称")
     args = ap.parse_args()
+    if (REPO / "UPDATE-LINK").is_file() and args.action != "register-cli":
+        raise Problem("该工具仅支持已有客户端接入更新中心。请使用压缩包顶层的入口。")
     one_step = args.action == "deploy"
     if one_step:
         if WIN or not (HERE / "etctl.py").is_file():
@@ -916,7 +952,9 @@ def main():
         # Do not hold the service lock during user input, downloads or the child install.
         if args.offline:
             raise Problem("联网检查不支持 --offline，可使用 rollback 或离线安装包。")
-        upgrade.run(HOME, "windows" if WIN else "linux", check_only=args.action == "check-update")
+        system = "windows" if WIN else "linux"
+        source = site_updates.Repository(HOME, system)
+        upgrade.run(HOME, system, check_only=args.action == "check-update", source=source)
         return
     with host.mutex():
         if existing != host.owned_service():
